@@ -171,7 +171,7 @@ impl Gateway {
     ) -> Result<RunningService<RoleClient, ClientConfig>> {
         let client = ClientConfig::new(
             ClientCapabilities::default(),
-            Implementation::new("BlackBoxRecorder", env!("CARGO_PKG_VERSION")),
+            Implementation::new("BlackBox Recorder", env!("CARGO_PKG_VERSION")),
         );
         match &server.transport {
             Transport::Stdio {
@@ -181,6 +181,8 @@ impl Gateway {
                 env,
             } => {
                 let mut cmd = Command::new(executable);
+                #[cfg(windows)]
+                cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
                 cmd.current_dir(cwd)
                     .args(args)
                     .env_clear()
@@ -260,6 +262,13 @@ impl Gateway {
     }
     async fn connect(&self, server: &Server, routes: &mut BTreeMap<String, Route>) -> Result<()> {
         self.config.store.running(&self.config.session).await?;
+        // A long-lived HTTP listener can outlive the registry selection made at startup.
+        let enabled: Option<bool> =
+            sqlx::query_scalar("SELECT enabled FROM mcp_servers WHERE id=?")
+                .bind(&server.id)
+                .fetch_optional(&self.config.store.db)
+                .await?;
+        ensure!(enabled != Some(false), "server disabled");
         let deadline = Duration::from_millis(server.timeout_ms);
         let ct = self.stop.child_token();
         let service = tokio::time::timeout(deadline, self.initialize_upstream(server, ct.clone()))
@@ -289,14 +298,39 @@ impl Gateway {
                 .await;
         });
         ensure!(supports_tools, "upstream did not advertise tools");
-        let tools = tokio::time::timeout(deadline, peer.list_all_tools_with_max_pages(32))
-            .await
-            .context("tool discovery timed out")?
-            .map_err(|_| anyhow::anyhow!("tool discovery failed"))?
-            .items;
+        let mut remaining: i64 =
+            sqlx::query_scalar("SELECT discovery_retries FROM mcp_servers WHERE id=?")
+                .bind(&server.id)
+                .fetch_optional(&self.config.store.db)
+                .await?
+                .unwrap_or(0)
+                .clamp(0, 2);
+        let tools = loop {
+            let result =
+                tokio::time::timeout(deadline, peer.list_all_tools_with_max_pages(32)).await;
+            match result {
+                Ok(Ok(page)) => break page.items,
+                _ if remaining > 0 && !self.stop.is_cancelled() => {
+                    remaining -= 1;
+                    self.lifecycle(
+                        &server.id,
+                        "mcp.discovery_retry",
+                        json!({"remaining":remaining}),
+                    )
+                    .await?;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(_) => anyhow::bail!("tool discovery timed out"),
+                _ => anyhow::bail!("tool discovery failed"),
+            }
+        };
         ensure!(routes.len() + tools.len() <= 2048, "too many tools");
+        let permissions = crate::registry::permissions(&self.config.store, &server.id).await?;
         for mut tool in tools {
             let original = tool.name.to_string();
+            if !crate::registry::permitted(&permissions, &original) {
+                continue;
+            }
             ensure!(
                 !original.is_empty()
                     && original.len() <= 128
@@ -352,13 +386,19 @@ impl Gateway {
             .get(request.name.as_ref())
             .ok_or_else(|| ErrorData::invalid_params("unknown tool alias", None))?;
         let request_id = store::id();
-        let client = ctx
-            .peer
-            .peer_info()
-            .map(|i| i.client_info.name.chars().take(128).collect::<String>());
+        let client = ctx.peer.peer_info().map(|i| i.client_info.name.clone());
+        if client
+            .as_ref()
+            .is_some_and(|s| s.len() > 128 || s.chars().any(char::is_control))
+        {
+            return Err(ErrorData::invalid_params("invalid client name", None));
+        }
         let input = serde_json::to_value(&request)
             .map_err(|_| ErrorData::invalid_params("invalid tool parameters", None))?;
         let size = input.to_string().len() as i64;
+        if size > 1_048_576 {
+            return Err(ErrorData::invalid_params("MCP request exceeds 1 MiB", None));
+        }
         let downstream = ctx.id.to_string();
         ensure_id(&downstream)?;
         let started = store::now();
@@ -368,10 +408,65 @@ impl Gateway {
             .begin_active(&cfg.session)
             .await
             .map_err(|_| ErrorData::internal_error("request recording failed", None))?;
+        let mut denied = crate::registry::admission(
+            &mut tx,
+            &route.server,
+            &route.original,
+            client.as_deref().unwrap_or(""),
+        )
+        .await
+        .map_err(db_error)?;
+        if denied.is_none()
+            && let Some(c) = crate::contract::bound(&mut tx, &cfg.session)
+                .await
+                .map_err(db_error)?
+        {
+            let root: String = sqlx::query_scalar(
+                "SELECT root FROM projects p JOIN sessions s ON s.project_id=p.id WHERE s.id=?",
+            )
+            .bind(&cfg.session)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| ErrorData::internal_error("policy unavailable", None))?;
+            if let Some((why, response)) =
+                c.decision(request.name.as_ref(), &input["arguments"], &root)
+            {
+                event(&mut tx,&cfg.session,"guardian","guardian.decision",Some(&request_id),
+                    json!({"source":"mcp_gateway","tool":route.original,"rule":why,"action":response,"mode":c.mode})).await.map_err(db_error)?;
+                if matches!(
+                    response,
+                    crate::contract::Response::Deny | crate::contract::Response::RequireApproval
+                ) {
+                    denied = Some(why)
+                }
+            }
+        }
+        if let Some(why) = denied {
+            event(
+                &mut tx,
+                &cfg.session,
+                "mcp_gateway",
+                "mcp.denied",
+                Some(&request_id),
+                json!({"server":route.server,"tool":route.original,"client":client,"reason":why}),
+            )
+            .await
+            .map_err(db_error)?;
+            tx.commit()
+                .await
+                .map_err(|_| ErrorData::internal_error("recording unavailable", None))?;
+            return Err(ErrorData::invalid_params(
+                format!("request refused by gateway ({why})"),
+                None,
+            ));
+        }
         sqlx::query("INSERT INTO mcp_requests(id,session_id,gateway_id,client,downstream_id,server,tool,started_ms,request_bytes,status) VALUES(?,?,?,?,?,?,?,?,?,'pending')")
             .bind(&request_id).bind(&cfg.session).bind(&self.id).bind(&client).bind(&downstream).bind(&route.server).bind(&route.original).bind(started).bind(size)
             .execute(&mut *tx).await.map_err(|_|ErrorData::internal_error("request recording failed",None))?;
-        event(&mut tx,&cfg.session,"mcp_gateway","mcp.tool_called",Some(&request_id),json!({"gateway":self.id,"server":route.server,"tool":route.original,
+        let fingerprint = blake3::hash(input["arguments"].to_string().as_bytes())
+            .to_hex()
+            .to_string();
+        event(&mut tx,&cfg.session,"mcp_gateway","mcp.tool_called",Some(&request_id),json!({"gateway":self.id,"server":route.server,"tool":route.original,"arguments_hash":fingerprint,
             "downstream_id":downstream,"client":client,"request_bytes":size,"payload":cfg.capture.payload(&input)})).await.map_err(db_error)?;
         tx.commit()
             .await
@@ -453,7 +548,7 @@ pub async fn serve_stdio(
 impl ServerHandler for Gateway {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
-            Implementation::new("BlackBoxRecorder", env!("CARGO_PKG_VERSION")),
+            Implementation::new("BlackBox Recorder", env!("CARGO_PKG_VERSION")),
         )
     }
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
@@ -466,12 +561,35 @@ impl ServerHandler for Gateway {
     async fn list_tools(
         &self,
         params: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         if params.is_some_and(|p| p.cursor.is_some()) {
             return Err(ErrorData::invalid_params("unknown cursor", None));
         }
-        Ok(ListToolsResult::with_all_items(self.tools().await?))
+        let client = ctx
+            .peer
+            .peer_info()
+            .map(|p| p.client_info.name.clone())
+            .unwrap_or_default();
+        let routes = self.routes().await?;
+        let mut allowed = vec![];
+        let mut db = self
+            .config
+            .store
+            .db
+            .acquire()
+            .await
+            .map_err(|_| ErrorData::internal_error("permissions unavailable", None))?;
+        for route in routes.values() {
+            let denied =
+                crate::registry::admission(&mut db, &route.server, &route.original, &client)
+                    .await
+                    .map_err(|_| ErrorData::internal_error("permissions unavailable", None))?;
+            if matches!(denied, None | Some("server_busy")) {
+                allowed.push(route.tool.clone());
+            }
+        }
+        Ok(ListToolsResult::with_all_items(allowed))
     }
     async fn call_tool(
         &self,

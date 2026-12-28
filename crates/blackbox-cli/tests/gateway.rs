@@ -217,6 +217,14 @@ async fn exercise() -> Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    registry::limits(&store, "lab", 1, 0).await?;
+    assert!(
+        first
+            .call_tool(call("lab__echo", json!({"text":"busy"})))
+            .await
+            .is_err()
+    );
+    registry::limits(&store, "lab", 16, 0).await?;
     pending.abort();
     let _ = pending.await;
     seen(&store, sid, "mcp.request_cancelled").await?;
@@ -322,5 +330,139 @@ async fn exercise() -> Result<()> {
             "missing correlated outcome"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn tool_allowlist_blocks_direct_calls_and_counts_only_admitted_requests() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("project");
+    std::fs::create_dir(&root)?;
+    let store = Store::open(&tmp.path().join("private"), Some(&root)).await?;
+    let rec = Recorder::start(store.clone(), &root, None, vec![]).await?;
+    registry::add(
+        &store,
+        Server {
+            id: "lab".into(),
+            display_name: "lab".into(),
+            timeout_ms: 5000,
+            transport: Transport::Stdio {
+                executable: lab(),
+                args: vec![],
+                cwd: root,
+                env: vec![],
+            },
+        },
+    )
+    .await?;
+    registry::permission(&store, "lab", "*", false).await?;
+    registry::permission(&store, "lab", "echo", true).await?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bbr"))
+        .arg("--data-dir")
+        .arg(&store.dir)
+        .args(["mcp", "start", &rec.id, "--server", "lab"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let peer = ().serve((child.stdout.take().unwrap(), child.stdin.take().unwrap())).await?;
+    let tools = peer.list_all_tools().await?;
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].name, "lab__echo");
+    assert!(
+        peer.call_tool(call("lab__disconnect", json!({})))
+            .await
+            .is_err()
+    );
+    for text in ["first", "second", "first"] {
+        peer.call_tool(call("lab__echo", json!({"text":text})))
+            .await?;
+    }
+    registry::client_permission(&store, "lab", "*", "echo", false).await?;
+    assert!(
+        peer.call_tool(call("lab__echo", json!({"text":"revoked"})))
+            .await
+            .is_err()
+    );
+    registry::client_permission(&store, "lab", "*", "echo", true).await?;
+    blackbox_core::contract::bind(
+        &store,
+        &rec.id,
+        blackbox_core::contract::Contract {
+            mode: blackbox_core::contract::Mode::Enforce,
+            blocked_tools: vec!["lab__echo".into()],
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert!(
+        peer.call_tool(call("lab__echo", json!({"text":"blocked"})))
+            .await
+            .is_err()
+    );
+    peer.cancel().await?;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(10), child.wait())
+            .await??
+            .success()
+    );
+    let stats = registry::stats(&store, &rec.id).await?;
+    let tool = &stats["tools"][0];
+    assert_eq!(tool["calls"], 3);
+    assert_eq!(tool["errors"], 0);
+    assert!(tool["estimated_traffic_tokens"].as_i64().unwrap() > 0);
+    let policy = blackbox_core::contract::Contract {
+        repeats: 2,
+        ..Default::default()
+    };
+    let r = blackbox_core::guardian::report(&store, &rec.id, &policy, false).await?;
+    assert_eq!(r["possible_loops"][0]["kind"], "identical_mcp");
+    assert_eq!(
+        r["possible_loops"][0]["events"].as_array().unwrap().len(),
+        2
+    );
+    Ok(())
+}
+#[tokio::test]
+async fn memory_mcp_only_exposes_explicit_ids() -> Result<()> {
+    use blackbox_core::memory;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("project");
+    std::fs::create_dir(&root)?;
+    let store = Store::open(&tmp.path().join("private"), Some(&root)).await?;
+    let rec = Recorder::start(store.clone(), &root, None, vec![]).await?;
+    memory::save(&store, &rec.id, None, "lesson", "private").await?;
+    let note = memory::save(&store, &rec.id, None, "fix", "selected").await?;
+    let id = note["id"].as_str().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bbr"))
+        .arg("--data-dir")
+        .arg(&store.dir)
+        .args(["memory", "serve", &rec.id, "--id", id])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let peer = ().serve((child.stdout.take().unwrap(), child.stdin.take().unwrap())).await?;
+    assert_eq!(peer.list_all_tools().await?.len(), 1);
+    let response = peer
+        .call_tool(call("read_notes", json!({})))
+        .await?
+        .structured_content
+        .unwrap();
+    assert_eq!(response["notes"][0]["body"], "selected");
+    assert!(!response.to_string().contains("private"));
+    assert!(
+        peer.call_tool(call("read_notes", json!({"all":true})))
+            .await
+            .is_err()
+    );
+    memory::delete(&store, &rec.id, id).await?;
+    assert!(peer.call_tool(call("read_notes", json!({}))).await.is_err());
+    peer.cancel().await?;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(10), child.wait())
+            .await??
+            .success()
+    );
     Ok(())
 }

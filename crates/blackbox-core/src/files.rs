@@ -11,6 +11,7 @@ use std::{
 pub const FILE_LIMIT: u64 = 16 * 1024 * 1024;
 const ENTRY_LIMIT: usize = 50000;
 pub const DEFAULT_EXCLUDES: &[&str] = &[
+    ".bbr-stage-*",
     ".git",
     ".svn",
     ".hg",
@@ -95,6 +96,8 @@ impl Policy {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fingerprint {
+    #[serde(skip)]
+    pub(crate) identity: (u64, u64),
     pub hash: String,
     pub size: u64,
 }
@@ -138,7 +141,16 @@ pub(crate) fn check_anchor(root: &Path, dir: &Dir) -> Result<()> {
 }
 pub fn scan(root: &Dir, policy: &Policy, snapshot_budget: Option<usize>) -> Result<Scan> {
     let mut result = Scan::default();
-    walk(root, Path::new(""), policy, snapshot_budget, &mut result)?;
+    // One scratch buffer per scan. Retain both no-follow opens and all identity checks.
+    let mut buffer = vec![0; 32768];
+    walk(
+        root,
+        Path::new(""),
+        policy,
+        snapshot_budget,
+        &mut result,
+        &mut buffer,
+    )?;
     Ok(result)
 }
 
@@ -148,6 +160,7 @@ fn walk(
     policy: &Policy,
     budget: Option<usize>,
     result: &mut Scan,
+    buffer: &mut [u8],
 ) -> Result<()> {
     result.dirs.insert(rel.to_owned());
     let key = |p: &Path| p.to_string_lossy().replace('\\', "/");
@@ -210,13 +223,13 @@ fn walk(
                 "project exceeds the directory depth limit"
             );
             match dir.open_dir_nofollow(name) {
-                Ok(child) => walk(&child, &path, policy, budget, result)?,
+                Ok(child) => walk(&child, &path, policy, budget, result, buffer)?,
                 Err(e) => {
                     result.issues.insert(path_key, e.kind().to_string());
                 }
             }
         } else if meta.is_file() {
-            match read_file(dir, name, budget.is_some()) {
+            match read_file(dir, name, budget.is_some(), buffer) {
                 Ok((fingerprint, bytes)) => {
                     if let Some(bytes) = bytes {
                         result.retained += bytes.len();
@@ -240,7 +253,12 @@ fn walk(
     Ok(())
 }
 
-fn read_file(dir: &Dir, name: &str, snapshot: bool) -> Result<(Fingerprint, Option<Vec<u8>>)> {
+fn read_file(
+    dir: &Dir,
+    name: &str,
+    snapshot: bool,
+    buf: &mut [u8],
+) -> Result<(Fingerprint, Option<Vec<u8>>)> {
     let mut opts = OpenOptions::new();
     opts.read(true).follow(FollowSymlinks::No);
     let mut file = dir
@@ -254,10 +272,9 @@ fn read_file(dir: &Dir, name: &str, snapshot: bool) -> Result<(Fingerprint, Opti
     );
     let mut hasher = blake3::Hasher::new();
     let mut bytes = snapshot.then(Vec::new);
-    let mut buf = [0; 32768];
     let mut size = 0;
     loop {
-        let n = file.read(&mut buf)?;
+        let n = file.read(buf)?;
         if n == 0 {
             break;
         }
@@ -284,6 +301,7 @@ fn read_file(dir: &Dir, name: &str, snapshot: bool) -> Result<(Fingerprint, Opti
     );
     Ok((
         Fingerprint {
+            identity: (before.dev(), before.ino()),
             hash: hasher.finalize().to_hex().to_string(),
             size,
         },

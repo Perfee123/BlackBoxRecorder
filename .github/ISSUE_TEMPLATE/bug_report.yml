@@ -1,0 +1,48 @@
+name: Bug Report
+description: Report a reproducible bug in BlackBox Recorder (CLI or Desktop)
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        <img src="https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/icon.png" width="28" alt="BlackBox Recorder" />
+        Please redact private file paths, API keys, tokens, and real recordings before submitting.
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected Surface
+      options:
+        - Desktop App (Windows)
+        - CLI (`bbr`)
+        - Core Library (`blackbox-core`)
+        - MCP Gateway
+        - Guardian / Proof of Work
+        - Recovery / Checkpoints
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: "Windows 11 24H2 · Rust 1.xx · bbr 0.1.0"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: "1. ...\n2. ...\n3. ..."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Observed Behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted Errors / Diagnostics
+      render: text

@@ -1,165 +1,217 @@
-# BlackBoxRecorder
+<p align="center">
+  <img src="docs/images/banner.webp" alt="BlackBox Recorder — The open-source flight recorder for AI-assisted development" width="100%">
+</p>
 
-**Let your AI code. Keep your project under control.**
+<p align="center">
+  <img src="docs/images/icon.png" alt="BlackBox Recorder icon" width="44" height="44">
+</p>
 
-BlackBoxRecorder is a local flight recorder for AI-assisted development. Start it in a project you select, keep working in your coding client, and inspect what changed. A session combines filesystem observations, a Git baseline, checkpoints, authorized verification commands and the MCP traffic routed through BlackBoxRecorder. Each event identifies its source.
+<h1 align="center">BlackBox Recorder</h1>
 
-## Build on Windows
+<p align="center">
+  <strong>The open-source flight recorder for AI-assisted development.</strong><br>
+  Local-first timeline, verified checkpoints, Guardian contracts, MCP routing, and selective file recovery for Windows.
+</p>
 
-Install stable Rust with a working native linker and C compiler for bundled SQLite. Install Git for repository inspection. Run the following from the workspace in PowerShell.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-ff4500?style=flat-square" alt="MIT License"></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-stable-1a1a1a?style=flat-square&logo=rust&logoColor=f5f5f5" alt="Rust stable"></a>
+  <a href="#installation"><img src="https://img.shields.io/badge/Windows-10%20%7C%2011-1a1a1a?style=flat-square&logo=windows&logoColor=f5f5f5" alt="Windows 10/11"></a>
+  <a href="https://v2.tauri.app/"><img src="https://img.shields.io/badge/Desktop-Tauri%20v2-1a1a1a?style=flat-square&logo=tauri&logoColor=f5f5f5" alt="Tauri v2"></a>
+  <a href="https://github.com/Perfee123/BlackBoxRecorder/stargazers"><img src="https://img.shields.io/github/stars/Perfee123/BlackBoxRecorder?style=flat-square&color=ff4500" alt="GitHub stars"></a>
+  <a href="https://github.com/Perfee123/BlackBoxRecorder/issues"><img src="https://img.shields.io/github/issues/Perfee123/BlackBoxRecorder?style=flat-square&color=262626" alt="GitHub issues"></a>
+</p>
 
-```powershell
-cargo build --locked --workspace
-.\target\debug\bbr.exe --help
-.\target\debug\bbr.exe doctor
-```
+<p align="center">
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#installation">Installation</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#cli-usage">CLI</a> ·
+  <a href="#security--privacy">Security</a> ·
+  <a href="#documentation">Docs</a>
+</p>
 
-To put the `bbr` executable on Cargo's binary path, use `cargo install --locked --path crates/blackbox-cli`. The CLI stores data under `%LOCALAPPDATA%\BlackBoxRecorder` on Windows. Set `BLACKBOX_DATA_DIR` or pass the global `--data-dir` option to select another private directory.
+---
 
-## Run the demonstration
+When a test starts failing after an AI-assisted coding session, find the exact check that broke, trace it back to the files that changed, inspect stored snapshots, and recover selectively without guessing.
 
-```powershell
-cargo build --locked --workspace --bins --examples
-.\examples\demo.ps1
-```
+BlackBox Recorder stores all evidence locally in a single SQLite database shared by the **Windows desktop app** and the **`bbr` CLI** — with no cloud account, no telemetry, and AES-256-GCM + Windows DPAPI protection for sensitive content.
 
-The script creates a fresh temporary Git project with an existing untracked file. It starts a foreground recorder in a child process, edits that file, compares two content checkpoints, runs a verification command and sends MCP requests through the real stdio gateway. It checks the returned tool data, a deliberate tool failure and the persisted events. The final JSON includes the temporary recording directory and session ID for inspection. The script leaves those artifacts available.
+## Screenshots
 
-## Record a project
+> Dark-mode captures from the Windows desktop app using the official `#101010` / `#141414` / `#1A1A1A` / `#FF4500` palette and bundled **Inter** + **JetBrains Mono** typography. The app ships with no sample recordings.
 
-In one terminal, select the project and start the recorder. Copy the ID from its first JSON line. Keep that process running during development.
+### Overview
 
-```powershell
-$bbr = (Resolve-Path .\target\debug\bbr.exe).Path
-& $bbr session start --project C:\work\sample --client codex --exclude 'customer-*'
-```
+![BlackBox Recorder Overview in dark mode](docs/images/overview.png)
 
-In a second terminal, use the same data directory. The optional client label describes the session. Filesystem events carry `filesystem` provenance regardless of that label.
+### Flight Recorder
 
-```powershell
-$bbr = (Resolve-Path .\target\debug\bbr.exe).Path
-$sid = (Read-Host 'Session ID')
-& $bbr session inspect $sid --live
-$before = (& $bbr checkpoint create $sid --snapshot | ConvertFrom-Json).id
-# Make an authorized edit in the selected project.
-$after = (& $bbr checkpoint create $sid --snapshot | ConvertFrom-Json).id
-& $bbr checkpoint diff $before $after
-& $bbr verify $sid --record-args --capture-output -- cargo test
-& $bbr results $sid
-& $bbr events list $sid --after 0 --limit 100
-& $bbr session stop $sid
-& $bbr session list
-```
+![BlackBox Recorder Flight Recorder full-width event table in dark mode](docs/images/flight-recorder.png)
 
-| Command | Evidence or action |
-| --- | --- |
-| `init`, `doctor`, `status` | Apply migrations, check SQLite integrity and Git availability, or show store location and session counts. |
-| `session inspect ID --live` | Compare stored and current Git status. Index and worktree columns use Git porcelain codes. Separate staged and unstaged line counts include binary-file indicators. |
-| `events watch ID --after N` | Tail versioned JSON Lines starting after an event ID. Use Ctrl+C to stop tailing. |
-| `checkpoint create ID`, `checkpoint list ID`, `checkpoint inspect CHECKPOINT` | Create a hash manifest or inspect its paths, hashes, sizes, content availability and capture issues. |
-| `verify ID -- PROGRAM ARG...` | Run an explicit executable in the selected project. Record timing, program, argument count and exit status. `--record-args` and `--capture-output` retain literal arguments and up to 8 KiB per output stream. A failed check gives the CLI a nonzero exit. |
-| `mcp servers`, `mcp enable ID`, `mcp disable ID` | Inspect registry entries or control eligibility for future connections. |
-| `mcp status SESSION` | Show the last observed connection event for each client gateway and upstream. |
+### More Workspaces
 
-Stopping a session requests a final filesystem scan. The foreground process exits after that scan commits. Ctrl+C in the recorder also flushes and closes it. An OS file lease identifies the live owner. After a crash, the next store open marks abandoned sessions interrupted and unfinished requests or verification runs as having unknown outcomes. On interruption, the closure timestamp is the time BlackBoxRecorder detected it.
+| MCP Manager & Gateway Topology | Analytics & Activity |
+| :---: | :---: |
+| [![MCP Manager with registered servers and topology](docs/images/mcp.png)](docs/images/mcp.png) | [![Analytics chart, metrics, and heatmap](docs/images/analytics.png)](docs/images/analytics.png) |
 
-## Configure MCP routing
+| Selective Recovery & File Browser | AI Agents Setup |
+| :---: | :---: |
+| [![Recovery workspace with file tree and viewer](docs/images/recovery.png)](docs/images/recovery.png) | [![AI Agents diagnostics and integration setup](docs/images/agents.png)](docs/images/agents.png) |
 
-Register only a server you intend to run. Registration stores configuration locally. Each gateway invocation requires one or more explicit `--server ID` selections. A stdio entry uses an absolute executable, argument array and absolute working directory. On Windows, use a native `.exe`. Any extra environment names in `env` are resolved when connecting. Keep secret values out of configuration files and argument lists.
+| Project Memory | Settings |
+| :---: | :---: |
+| [![Project Memory lessons and restrictions](docs/images/memory.png)](docs/images/memory.png) | [![Settings category navigation and controls](docs/images/settings.png)](docs/images/settings.png) |
 
-```json
-{
-  "id": "lab",
-  "display_name": "Local test lab",
-  "timeout_ms": 5000,
-  "transport": {
-    "type": "stdio",
-    "executable": "C:\\work\\BlackBoxRecorder\\target\\debug\\examples\\lab.exe",
-    "args": [],
-    "cwd": "C:\\work\\sample",
-    "env": []
-  }
-}
-```
+## Features
 
-```powershell
-& $bbr mcp add .\lab.json
-& $bbr mcp tools $sid --server lab
-& $bbr mcp start $sid --server lab
-```
+| Workspace | Capabilities |
+| :--- | :--- |
+| **Overview** | Session duration timer, 60-minute activity histogram, 4 primary metrics, file activity breakdown, recording coverage, checkpoints, and recent sessions. |
+| **Flight Recorder** | Full-width developer event table with live following, category chips, search by path/tool/`#id`, honest attribution (`Filesystem` vs client-reported vs gateway-observed), and modal event detail inspector with GitHub-style diffs. |
+| **Guardian** | Development contracts with allowed, protected, and restricted paths, required verification checks, violation detection, and structured Proof of Work reports (copy & JSON export). |
+| **Recovery** | Searchable content snapshots, side-by-side and unified comparisons, bulk selection, two-pane recovery preview with conflict detection, safety copies, and recovery journal. |
+| **MCP Manager** | Separate Registered and Discovered views, native file/folder pickers, routing limits, per-tool permissions, connection topology, request history, and latency/error tracking. |
+| **Analytics** | Time-series activity charts, hourly heatmap, change breakdown, top file types, session comparisons, and MCP error rates with click-to-inspect drilldown. |
+| **Project Memory** | Scoped notes (`lesson`, `approach`, `restriction`, `fix`, `error`) per project identity with optional selective `stdio` MCP exposure. |
+| **Capsules** | Export and inspect portable evidence bundles (metadata-only or selected snapshots) with optional local DPAPI or portable 256-bit encryption. |
+| **AI Agents** | Launcher detection, configuration inspection, connection evidence tests, and integration setup for Codex, Claude Code, Google Antigravity, Cursor, Windsurf, GitHub Copilot, and generic JSONL bridges. |
 
-Configure the last command as a **stdio MCP server** in a client, using the absolute binary path. Reserve stdout for the protocol. Each connection gets its own upstream peers and correlation IDs. Tool aliases combine the server ID, two underscores and the upstream tool name, for example `lab__echo`. Discovery runs on first use and remains fixed for that connection. Tool execution errors and JSON-RPC errors retain their respective protocol representations. A timeout or cancellation ends the local wait. The upstream may already have performed the operation.
+## Installation
 
-For an HTTP upstream, supply a numeric loopback URL and optionally the **name** of an environment variable containing a bearer token.
+### Prerequisites (Windows)
 
-```json
-{
-  "id": "local-http",
-  "display_name": "Local HTTP tools",
-  "transport": {
-    "type": "http",
-    "url": "http://127.0.0.1:9000/mcp",
-    "bearer_env": "LOCAL_MCP_TOKEN"
-  }
-}
-```
+- Windows 10 or 11 (x64)
+- Git, stable Rust (MSVC toolchain), Visual Studio C++ Build Tools, Windows SDK
+- For the desktop app: Node.js 24+, npm, and Microsoft Edge WebView2 Runtime
 
-For downstream Streamable HTTP, set a random bearer token of at least 32 bytes in the listener process environment. Configure the client with the corresponding bearer header. The SDK checks the Host and supplied Origin against the listener address. The route is `/mcp`. Upstream HTTP uses numeric loopback addresses with redirects, proxies and session-expiry replay disabled. [MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+### Windows Desktop App
 
 ```powershell
-$env:BLACKBOX_HTTP_TOKEN = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
-& $bbr mcp start $sid --server lab --listen 127.0.0.1:8181
+npm --prefix desktop ci
+npm --prefix desktop run build
+cargo build --locked --release -p blackbox-desktop
+.\target\release\blackbox-desktop.exe
 ```
 
-MCP request events include the client name when provided, gateway, downstream ID, upstream tool, timestamps, duration, status and serialized parameter/result sizes. These sizes exclude transport framing. They measure neither model tokens nor billing. Supply `--record-payloads` to retain bounded payloads. `--redact-key NAME` adds case-insensitive sensitive keys, and `--payload-bytes N` controls the per-payload limit. Oversized payloads receive an omission marker.
-
-## Codex integration
-
-Explicitly pipe a Codex non-interactive invocation into the importer. It reads only stdin and appends evidence to the selected running session. Run Codex from the project you want its report associated with.
+To build a per-user NSIS installer under `target\release\bundle\nsis`:
 
 ```powershell
-codex exec --json 'Run the checks for this change' | & $bbr client codex-import $sid
+npm --prefix desktop run release
 ```
 
-The adapter projects thread and turn lifecycle events, command item IDs, command hashes and reported exit codes. It discards assistant messages, command output and raw command text. Timestamps reflect import time. Lines above 1 MiB are counted as skipped. Re-importing the same stream appends another observation. An independently executed `bbr verify` produces separate verification evidence. [Codex non-interactive mode](https://developers.openai.com/codex/noninteractive/)
-
-### Reproduce the live calculator check
-
-On Windows, use PowerShell 7, Python 3, Git and a signed-in Codex CLI. This optional test sends a temporary calculator project to the configured Codex service and uses the account's model access.
+### Standalone CLI (`bbr`)
 
 ```powershell
-cargo build --workspace
-cargo build --workspace --examples
-pwsh -NoProfile -File .\examples\codex-calculator.ps1
+cargo install --locked --path crates/blackbox-cli
+bbr --version
+bbr doctor
 ```
 
-The script creates a temporary repository, starts `bbr`, snapshots a broken calculator and records its failing Python tests. It asks Codex to call a local echo tool and fix the implementation. Codex uses workspace-write approval review and per-invocation MCP settings. The script imports the real JSONL, hashes the test file to check it was preserved, runs the tests independently, compares checkpoints and reopens the stopped session. Raw Codex output is retained separately in the printed temporary directory. It can contain more information than the projected events in SQLite.
+The default Windows store is `%LOCALAPPDATA%\BlackBoxRecorder`. Set `BLACKBOX_DATA_DIR` to use a separate private directory outside your project.
 
-A Windows run with Codex CLI 0.179.0 recorded two failing assertions across three tests before the edit and all three tests passing afterward. Only `calculator.py` changed in the checkpoint comparison. The gateway recorded one successful echo from the real Codex client. The importer retained seven lifecycle and command events in that run. Event counts can vary with the client's approach. The script exercises the documented per-tool approval setting for the echo fixture. [Codex MCP configuration](https://developers.openai.com/codex/mcp/)
+## Quick Start
 
-## Architecture and limits
+1. Press **Ctrl+O** (or click **Add project**) and choose a local project folder outside the recording store.
+2. Click **Start recording** (or press **Ctrl+Shift+S**) to create a session and begin watching file changes and Git state.
+3. Capture content-enabled checkpoints (**Ctrl+Shift+P** → check **Include file contents**) before and after significant edits.
+4. Run trusted verification commands (`bbr verify SESSION -- <command>`) to record independent pass/fail outcomes.
+5. Inspect events in **Flight Recorder**, review contract violations and generate **Proof of Work** in **Guardian**, or preview selective restores in **Recovery**.
 
-- **Storage.** The two-crate Cargo workspace keeps the Clap interface separate from the Rust recording engine. SQLx applies embedded migrations to SQLite. Related writes use transactions, with WAL for concurrent readers. The default database page ceiling is about 1 GiB with 4 KiB pages. WAL files and lease markers use additional space. The store requires a separate directory tree from the selected project.
-- **Observation.** Nonrecursive notify watches cover eligible directories. A 200 ms reconciliation tick coalesces bursts, and a periodic scan catches missed notifications. BLAKE3 hashes determine content changes. A paired native rename can produce a rename event. Other renames appear as deletion and creation. Short-lived intermediate states can disappear between observations.
-- **Boundaries.** Exclusions match path components case-insensitively. Defaults cover VCS metadata, build outputs, dependency caches, common credential directories, keys and environment files. The scanner opens children relative to directory handles, skips symlinks and Windows reparse points, and omits multiply linked files. Scans cap regular files at 16 MiB, directory depth at 128 and eligible entries at 50,000. Add project-specific exclusions for private filenames. [Default patterns](crates/blackbox-core/src/files.rs)
-- **Checkpoints.** Hash-only is the default. `--snapshot` stores deduplicated bytes in SQLite. Two passes compare hashes and file availability. Changes detected during capture are reported as issues, and comparisons mark uncertain paths unknown. Capture spans time across files. Default in-memory capture and total blob budgets are 64 and 256 MiB, adjustable with `--capture-mib` and `--store-mib`. Exceeding a budget rejects the checkpoint. New files written after a scan has completed belong to a later observation.
-- **Git.** Inspection uses optional locks disabled, ignores submodules and external diff programs, and records pre-existing dirty paths as baseline evidence. A missing Git executable, linked worktree or unsupported filter/include configuration produces an unavailable baseline with a reason. Choose the repository root for Git inspection. Line counts summarize differences without storing raw source patches.
-- **MCP scope.** Stage 1 routes tools over negotiated 2025-03-26, 2025-06-18 and 2025-11-25 downstream protocols. Discovery supports bounded upstream pagination. Resources, prompts, task handles, sampling, elicitation, dynamic catalog updates and progress forwarding are outside this gateway's advertised tool service. A new connection refreshes the catalog. An operator can reconnect a failed server explicitly. [Official Rust MCP SDK](https://docs.rs/rmcp/3.17.0/rmcp/)
-- **Privacy and process permissions.** SQLite recordings and optional snapshots are plaintext. Use a private local directory and protect backups accordingly. Names, paths, identifiers and hashes can be sensitive. Structured key redaction can miss credentials in prose, command arguments and arbitrary output. Verification and configured server programs execute with the OS permissions of the invoking user. Shutdown manages direct child processes. A server or command that launches independent services controls those descendants.
+### Default Keyboard Shortcuts
 
-## Validation and roadmap
+| Shortcut | Action | Shortcut | Action |
+| :--- | :--- | :--- | :--- |
+| `Ctrl+K` | Global search & commands | `Ctrl+1`–`9` | Switch workspaces |
+| `Ctrl+P` | Switch project | `Ctrl+0` | Settings |
+| `Ctrl+J` | Switch session | `Ctrl+B` | Toggle sidebar |
+| `Ctrl+H` | Session history | `Ctrl+Shift+S` | Start / stop recording |
+| `Ctrl+O` | Add project | `Ctrl+Shift+P` | Create checkpoint |
+| `Ctrl+R` | Refresh workspace | `F1` | Help |
+
+All shortcuts can be customized in **Settings → Keyboard Shortcuts**.
+
+## CLI Usage
+
+Start a foreground recorder in terminal 1:
 
 ```powershell
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo build --workspace
+bbr session start --project C:\path\to\project --exclude .venv --exclude node_modules
 ```
 
-Tests use temporary directories, an isolated Git repository and a disposable MCP executable. The Windows link test creates a local directory junction. Standard workspace testing builds the lab example. For a single gateway test target, build it first with `cargo build --example lab`.
+Record checkpoints, verification checks, Guardian evaluation, and a Proof of Work report in terminal 2:
 
-Schema version 2 adds a filesystem identity to newly recorded sessions. Recording and checkpoint capture recheck the selected directory before accepting observations. Earlier session histories remain readable with their original path-based identity. Checkpoint comparisons mark paths omitted by a session's exclusions as unknown. The recorder rejects linked SQLite files and records acquisition of an active session before beginning a verification run or routed tool call. Use a data directory controlled by your user account. Other processes running as that user can access or alter local data.
+```powershell
+$sid = Read-Host 'Session ID'
+$before = (bbr checkpoint create $sid --snapshot --json | ConvertFrom-Json).id
+bbr verify $sid --capture-output -- python -m unittest -v
 
-Stage 1 acceptance is complete on Windows. All ten integration tests, the formatting check, strict Clippy, workspace and example builds, CLI help and the PowerShell demonstration passed. MCP Inspector 2.21.0 independently exercised `tools/list` and `tools/call`. The final CLI also migrated a copy of the live calculator recording and recovered all 27 events, both verification outcomes and the checkpoint difference.
+# Make edits, then compare and report
+$after = (bbr checkpoint create $sid --snapshot --json | ConvertFrom-Json).id
+bbr checkpoint diff $before $after
+bbr contract evaluate $sid policy.json
+bbr session stop $sid
+bbr report $sid
+```
 
-Stage 2 starts with observable development contracts and verification baselines, pending approval. Selective recovery and the desktop experience remain on the roadmap. The repository uses the [MIT license](LICENSE).
+Use `--json` for structured output, `bbr events watch SESSION --jsonl` for live streaming, and `bbr --help` for full command documentation.
+
+## Supported Integrations
+
+| Integration | Evidence Input |
+| :--- | :--- |
+| **Codex** | Noninteractive JSONL (`codex-import`) and compatible hooks |
+| **Claude Code** | Stream JSON and compatible lifecycle/tool hooks |
+| **Google Antigravity, Cursor, Windsurf, GitHub Copilot** | Supported lifecycle and tool hook formats |
+| **Generic clients** | Explicit BlackBox JSONL bridge |
+| **MCP clients** | Tools routed through the configured `stdio` or authenticated loopback HTTP gateway |
+
+Run `bbr client capabilities` to inspect exact adapter support. BlackBox Recorder is an independent open-source project and is not affiliated with any AI provider. Selecting a client label does **not** establish a live connection or identify the writer of disk changes.
+
+## Security & Privacy
+
+- **Local-only:** No cloud sync, no accounts, and no recorder telemetry.
+- **Encryption at rest:** New Windows stores protect sensitive fields (snapshot bytes, memory bodies, captured verification args/output, MCP payloads, and server configs) using per-value **AES-256-GCM** with **Windows DPAPI**-wrapped keys. Operational metadata (paths, timestamps, tool names, hashes) remains visible.
+- **Opt-in capture:** Content snapshots, command arguments/output, MCP payload capture, and note sharing are explicit opt-in choices.
+- **Safe recovery:** Previews reject stale tokens, symlinks, hard links, and unsafe paths; replacements stage an exclusive sibling file, verify BLAKE3 hashes, and save a safety copy before handle-relative publication.
+- **Honest attribution:** Filesystem observations are marked as *unknown writer* unless independently supported by a routed gateway call or client report.
+
+See [SECURITY.md](SECURITY.md) for the complete threat model and recovery boundary.
+
+## Project Structure
+
+```text
+BlackBoxRecorder/
+├── crates/
+│   ├── blackbox-core/    # Recorder, SQLite store, checkpoints, Guardian, recovery, MCP gateway
+│   └── blackbox-cli/     # `bbr` CLI binary and integration tests
+├── desktop/
+│   ├── src/              # React 19 + TypeScript + Tailwind CSS desktop UI
+│   └── src-tauri/        # Tauri v2 host, IPC commands, native dialogs, and tray
+├── docs/                 # Desktop guide, CLI guide, and screenshots
+└── examples/             # Disposable PowerShell walkthrough scripts
+```
+
+## Documentation
+
+- [Windows Desktop Guide](docs/desktop.md)
+- [CLI & Workflows Guide](docs/guide.md)
+- [Security & Recovery Model](SECURITY.md)
+- [Contributing Guide](CONTRIBUTING.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+
+## Contributing
+
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and follow [SECURITY.md](SECURITY.md) for private vulnerability disclosures.
+
+## License
+
+Licensed under the [MIT License](LICENSE) © 2026 Perfee.
+
+---
+
+<p align="center">
+  <img src="docs/images/icon.png" alt="BlackBox Recorder" width="28" height="28"><br>
+  <sub>Built for transparent, recoverable AI-assisted engineering.</sub>
+</p>

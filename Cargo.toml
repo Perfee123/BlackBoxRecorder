@@ -1,6 +1,16 @@
 [workspace]
-members = ["crates/blackbox-core", "crates/blackbox-cli"]
+members = ["crates/blackbox-core", "crates/blackbox-cli", "desktop/src-tauri"]
+default-members = ["crates/blackbox-core", "crates/blackbox-cli"]
 resolver = "3"
+
+# Keep line numbers for development diagnostics without retaining full dependency
+# debug information and a second copy of each crate's incremental state.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.release]
+strip = "symbols"
 
 [workspace.package]
 version = "0.1.0"

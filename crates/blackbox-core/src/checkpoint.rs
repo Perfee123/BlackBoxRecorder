@@ -66,11 +66,7 @@ pub async fn create(
         .execute(&mut *tx)
         .await?;
     for (hash, data) in scan.contents {
-        sqlx::query("INSERT OR IGNORE INTO blobs VALUES(?,?)")
-            .bind(hash)
-            .bind(data)
-            .execute(&mut *tx)
-            .await?;
+        crate::storage::put(&mut tx, &hash, &data).await?;
     }
     if snapshot {
         let used: i64 = sqlx::query_scalar("SELECT coalesce(sum(length(data)),0) FROM blobs")
@@ -138,16 +134,17 @@ pub async fn diff(store: &Store, a: &str, b: &str) -> Result<Value> {
         files::Policy::new(serde_json::from_value(a["exclusions"].clone())?)?,
         files::Policy::new(serde_json::from_value(b["exclusions"].clone())?)?,
     ];
-    let keys: BTreeSet<_> = [&a, &b]
-        .into_iter()
-        .flat_map(|v| {
-            v["files"]
-                .as_object()
-                .unwrap()
-                .keys()
-                .chain(v["issues"].as_object().unwrap().keys())
-        })
-        .collect();
+    let mut keys = BTreeSet::new();
+    for manifest in [&a, &b] {
+        for field in ["files", "issues"] {
+            keys.extend(
+                manifest[field]
+                    .as_object()
+                    .context("invalid checkpoint manifest")?
+                    .keys(),
+            );
+        }
+    }
     for key in keys {
         let x = &a["files"][key];
         let y = &b["files"][key];

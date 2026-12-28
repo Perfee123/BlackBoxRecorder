@@ -1,0 +1,23 @@
+name: Feature Request
+description: Propose an improvement or new integration for BlackBox Recorder
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What workflow or pain point does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+    validations:
+      required: true
+  - type: textarea
+    id: privacy
+    attributes:
+      label: Privacy, Security, or Storage Considerations
+      description: Does this capture new data, add dependencies, or touch recovery/IPC boundaries?

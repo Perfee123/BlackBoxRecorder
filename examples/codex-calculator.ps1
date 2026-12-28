@@ -16,7 +16,7 @@ $raw = Join-Path $demo 'codex.jsonl'
 Write-Host "Calculator evidence directory: $demo"
 
 function Invoke-Bbr([string[]]$Arguments, [int]$ExpectedExit = 0) {
-    $output = & $bbr --data-dir $store @Arguments
+    $output = & $bbr --json --data-dir $store @Arguments
     if ($LASTEXITCODE -ne $ExpectedExit) { throw "bbr $($Arguments[0]) exited with $LASTEXITCODE (expected $ExpectedExit)" }
     ConvertFrom-Json -InputObject ($output -join "`n") -NoEnumerate
 }
@@ -27,7 +27,7 @@ function Start-Bbr([string[]]$Arguments, [bool]$ReadDiagnostics = $false) {
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $ReadDiagnostics
-    foreach ($arg in (@('--data-dir', $store) + $Arguments)) { $info.ArgumentList.Add($arg) }
+    foreach ($arg in (@('--json','--data-dir', $store) + $Arguments)) { $info.ArgumentList.Add($arg) }
     [Diagnostics.Process]::Start($info)
 }
 
@@ -98,7 +98,7 @@ try {
         & $codex @arguments 2> (Join-Path $demo 'codex.stderr') | ForEach-Object { $writer.WriteLine($_); $writer.Flush() }
         $codexExit = $LASTEXITCODE
     } finally { Pop-Location; $writer.Dispose() }
-    $imported = Get-Content -LiteralPath $raw -Encoding utf8 | & $bbr --data-dir $store client codex-import $sid
+    $imported = Get-Content -LiteralPath $raw -Encoding utf8 | & $bbr --json --data-dir $store client codex-import $sid
     if ($LASTEXITCODE -ne 0) { throw 'Codex JSONL import failed' }
     $after = Invoke-Bbr @('checkpoint','create',$sid,'--snapshot')
     $diff = Invoke-Bbr @('checkpoint','diff',$before.id,$after.id)

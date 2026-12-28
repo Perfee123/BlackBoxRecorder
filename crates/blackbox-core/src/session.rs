@@ -124,7 +124,28 @@ impl Recorder {
         }
     }
     pub async fn run(mut self, stop: CancellationToken) -> Result<()> {
-        let result = self.observe(stop).await;
+        let result = async {
+            self.observe(stop).await?;
+            // A changed ref does not identify the actor or the Git command.
+            let session = self.store.session(&self.id).await?;
+            let baseline = &session["git_baseline"];
+            if baseline["available"] == true {
+                files::check_anchor(&self.root, &self.handle)?;
+                let latest = git::refs(&self.root).await;
+                files::check_anchor(&self.root, &self.handle)?;
+                let detail = match latest {
+                    Ok((head, branch)) => json!({"available":true,
+                        "head_changed":baseline["head"]!=json!(head),
+                        "branch_changed":baseline["branch"]!=json!(branch)}),
+                    Err(_) => json!({"available":false}),
+                };
+                self.store
+                    .record(&self.id, "git", "git.final_refs", None, detail)
+                    .await?;
+            }
+            Ok::<(), anyhow::Error>(())
+        }
+        .await;
         self.store
             .end(
                 &self.id,
@@ -141,6 +162,7 @@ impl Recorder {
         let mut last = Instant::now();
         let mut dirty = true;
         let mut renames = vec![];
+        let mut from = None;
         let mut tick = tokio::time::interval(Duration::from_millis(200));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -148,7 +170,11 @@ impl Recorder {
                 _=stop.cancelled()=>{self.reconcile(&renames).await?;return Ok(())},
                 _=tick.tick()=>{
                     let state:String=sqlx::query_scalar("SELECT status FROM sessions WHERE id=?").bind(&self.id).fetch_one(&self.store.db).await?;
-                    if dirty || last.elapsed()>=Duration::from_secs(3) || state!="running" {
+                    // Full rescans hash every byte. Keep the short fallback for
+                    // missed watches, and use notifications between large-tree audits.
+                    let healthy=self.watched.len()==self.previous.dirs.len();
+                    let interval=if healthy && self.previous.files.len()>=1000 {15} else {3};
+                    if dirty || last.elapsed()>=Duration::from_secs(interval) || state!="running" {
                         self.reconcile(&renames).await?;
                         dirty=false;
                         renames.clear();
@@ -158,30 +184,43 @@ impl Recorder {
                 }
                 Some(evt)=self.incoming.recv()=>{
                     dirty=true;
-                    if let Ok(e)=evt && matches!(e.kind,EventKind::Modify(ModifyKind::Name(RenameMode::Both))) && e.paths.len()==2 && renames.len()<1024 {
+                    if let Ok(e)=evt && renames.len()<1024 {
                         let relative=|p:&Path|p.strip_prefix(&self.root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
-                        if let (Some(a),Some(b))=(relative(&e.paths[0]),relative(&e.paths[1])) {renames.push((a,b));}
-                    }
+                        let pending=from.take();
+                        match (e.kind,e.paths.as_slice()) {
+                            (EventKind::Modify(ModifyKind::Name(RenameMode::Both)),[a,b])=>{
+                                if let (Some(a),Some(b))=(relative(a),relative(b)){renames.push((a,b,false));}
+                            }
+                            (EventKind::Modify(ModifyKind::Name(RenameMode::From)),[a])=>from=relative(a),
+                            (EventKind::Modify(ModifyKind::Name(RenameMode::To)),[b])=>{
+                                if let (Some(a),Some(b))=(pending,relative(b)){renames.push((a,b,true));}
+                            }
+                            _=>{}
+                        }
+                    } else { from=None; }
                 }
             }
         }
     }
-    async fn reconcile(&mut self, renames: &[(String, String)]) -> Result<()> {
+    async fn reconcile(&mut self, renames: &[(String, String, bool)]) -> Result<()> {
         files::check_anchor(&self.root, &self.handle)?;
         let mut next = read_tree(self.handle.clone(), self.policy.clone()).await?;
         files::check_anchor(&self.root, &self.handle)?;
         self.update_watches(&next.dirs);
         let mut tx = self.store.db.begin().await?;
         let mut paired = BTreeSet::new();
-        for (a, b) in renames {
+        for (a, b, inferred) in renames {
             if !paired.contains(a)
                 && !paired.contains(b)
                 && self.previous.files.contains_key(a)
                 && !next.files.contains_key(a)
                 && !self.previous.files.contains_key(b)
                 && next.files.contains_key(b)
+                && (!inferred
+                    || (self.previous.files[a].identity.1 != 0
+                        && self.previous.files[a].identity == next.files[b].identity))
             {
-                event(&mut tx,&self.id,"filesystem","file.renamed",None,json!({"from":a,"path":b,"before":self.previous.files[a],"after":next.files[b]})).await?;
+                event(&mut tx,&self.id,"filesystem","file.renamed",None,json!({"from":a,"path":b,"evidence":if *inferred {"native_from_to_and_file_identity"} else {"native_pair"},"inferred":inferred,"before":self.previous.files[a],"after":next.files[b]})).await?;
                 paired.extend([a.clone(), b.clone()]);
             }
         }
@@ -251,7 +290,8 @@ async fn read_tree(handle: Arc<Dir>, policy: Policy) -> Result<Scan> {
 pub(crate) async fn project(store: &Store, sid: &str) -> Result<(PathBuf, Policy, Dir)> {
     let row = store.session(sid).await?;
     let root = PathBuf::from(row["root"].as_str().context("missing project root")?);
-    let directory = files::anchor(&root)?;
+    let directory = files::anchor(&root)
+        .context("Original project folder unavailable. Reconnect it before accessing live files")?;
     if let Some(saved) = row["root_identity"].as_str() {
         ensure!(
             files::identity(&directory)? == saved,

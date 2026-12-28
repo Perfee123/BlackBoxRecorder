@@ -13,7 +13,7 @@ struct Lab {
 impl ServerHandler for Lab {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("BlackBoxRecorder test lab", "1"))
+            .with_server_info(Implementation::new("BlackBox Recorder test lab", "1"))
     }
     async fn list_tools(
         &self,

@@ -6,6 +6,8 @@ use tokio::{io::AsyncReadExt, process::Command};
 
 async fn run(root: &Path, args: &[&str]) -> Result<(bool, Vec<u8>)> {
     let mut cmd = Command::new("git");
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
             cmd.env_remove(key);
@@ -50,13 +52,13 @@ async fn run(root: &Path, args: &[&str]) -> Result<(bool, Vec<u8>)> {
     .context("Git inspection timed out")?
 }
 
-pub async fn inspect(root: &Path, policy: &Policy) -> Result<Value> {
+async fn local_config(root: &Path) -> Result<Option<&'static str>> {
     let marker = root.join(".git");
     if !marker.try_exists()? {
-        return Ok(json!({"available":false,"reason":"selected directory has no .git"}));
+        return Ok(Some("selected directory has no .git"));
     }
     if !std::fs::symlink_metadata(&marker)?.is_dir() || dunce::canonicalize(&marker)? != marker {
-        return Ok(json!({"available":false,"reason":"external Git directory"}));
+        return Ok(Some("external Git directory"));
     }
     let (ok, keys) = run(
         root,
@@ -81,14 +83,34 @@ pub async fn inspect(root: &Path, policy: &Policy) -> Result<Value> {
         .iter()
         .any(|p| k.to_lowercase().starts_with(p))
     }) {
-        return Ok(
-            json!({"available":false,"reason":"repository has external filters, includes or worktree configuration"}),
-        );
+        return Ok(Some(
+            "repository has external filters, includes or worktree configuration",
+        ));
     }
+    Ok(None)
+}
+pub(crate) async fn refs(root: &Path) -> Result<(Option<String>, Option<String>)> {
+    if let Some(reason) = local_config(root).await? {
+        anyhow::bail!(reason)
+    }
+    read_refs(root).await
+}
+async fn read_refs(root: &Path) -> Result<(Option<String>, Option<String>)> {
     let (ok, head) = run(root, &["rev-parse", "--verify", "HEAD"]).await?;
     let head = ok.then(|| String::from_utf8_lossy(&head).trim().to_owned());
     let (ok, branch) = run(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await?;
     let branch = ok.then(|| String::from_utf8_lossy(&branch).trim().to_owned());
+    ensure!(
+        head.is_some() || branch.is_some(),
+        "unable to read Git refs"
+    );
+    Ok((head, branch))
+}
+pub async fn inspect(root: &Path, policy: &Policy) -> Result<Value> {
+    if let Some(reason) = local_config(root).await? {
+        return Ok(json!({"available":false,"reason":reason}));
+    }
+    let (head, branch) = read_refs(root).await?;
     let mut args = vec![
         "status",
         "--porcelain=v1",

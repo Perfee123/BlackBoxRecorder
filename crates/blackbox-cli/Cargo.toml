@@ -9,6 +9,7 @@ name = "bbr"
 path = "src/main.rs"
 
 [dependencies]
+jiff = "1.1"
 anyhow.workspace = true
 blackbox-core = { path = "../blackbox-core" }
 clap.workspace = true

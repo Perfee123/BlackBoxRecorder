@@ -13,6 +13,12 @@ use tokio::{
     process::Command,
 };
 
+pub fn fingerprint(argv: &[String]) -> String {
+    blake3::hash(&serde_json::to_vec(argv).expect("string array"))
+        .to_hex()
+        .to_string()
+}
+
 pub async fn verify(
     store: &Store,
     sid: &str,
@@ -22,7 +28,9 @@ pub async fn verify(
     seconds: u64,
 ) -> Result<Value> {
     ensure!(
-        !argv.is_empty() && argv.iter().map(String::len).sum::<usize>() <= 8192,
+        !argv.is_empty()
+            && argv.len() <= 1024
+            && argv.iter().map(String::len).sum::<usize>() <= 8192,
         "supply an executable and at most 8192 argument bytes after --"
     );
     ensure!(
@@ -35,11 +43,39 @@ pub async fn verify(
     let _lease = store.acquire_lease(&id)?;
     let started = store::now();
     let clock = Instant::now();
-    let command = json!({"program":argv[0],"argument_count":argv.len()-1,"arguments":record_args.then(||&argv[1..])});
+    // Record only a fingerprint of a short, non-credential build-mode allowlist.
+    let context: Vec<_> = [
+        "CI",
+        "RUSTUP_TOOLCHAIN",
+        "CARGO_BUILD_TARGET",
+        "NODE_ENV",
+        "GOOS",
+        "GOARCH",
+    ]
+    .iter()
+    .map(|k| (*k, std::env::var(k).ok()))
+    .collect();
+    let context_hash = blake3::hash(&serde_json::to_vec(&(
+        cwd.as_os_str().to_string_lossy(),
+        context,
+    ))?)
+    .to_hex()
+    .to_string();
+    let command = json!({"program":argv[0],"argument_count":argv.len()-1,"arguments":record_args.then(||&argv[1..]),
+        "context_hash":context_hash,"argv_hash":fingerprint(argv),"git_operation":crate::contract::git_operation(argv)});
     let mut tx = store.begin_active(sid).await?;
     crate::files::check_anchor(&cwd, &directory)?;
-    sqlx::query("INSERT INTO verification_results(id,session_id,cwd,command,started_ms,status) VALUES(?,?,?,?,?,'running')")
-        .bind(&id).bind(sid).bind(cwd.to_string_lossy().as_ref()).bind(command.to_string()).bind(started).execute(&mut *tx).await?;
+    let protected = crate::storage::enabled(&mut tx).await?;
+    let public = if protected {
+        crate::storage::public_command(&command)
+    } else {
+        command.clone()
+    };
+    let sealed = protected
+        .then(|| crate::storage::details(&command, &Value::Null))
+        .transpose()?;
+    sqlx::query("INSERT INTO verification_results(id,session_id,cwd,command,started_ms,status,sealed) VALUES(?,?,?,?,?,'running',?)")
+        .bind(&id).bind(sid).bind(cwd.to_string_lossy().as_ref()).bind(public.to_string()).bind(started).bind(sealed).execute(&mut *tx).await?;
     event(
         &mut tx,
         sid,
@@ -57,7 +93,10 @@ pub async fn verify(
             Stdio::null()
         }
     };
-    let child = Command::new(&argv[0])
+    let mut program = Command::new(&argv[0]);
+    #[cfg(windows)]
+    program.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    let child = program
         .args(&argv[1..])
         .current_dir(&cwd)
         .kill_on_drop(true)
@@ -88,9 +127,17 @@ pub async fn verify(
     let ended = store::now();
     let elapsed = clock.elapsed().as_millis() as i64;
     let mut tx = store.db.begin().await?;
-    sqlx::query("UPDATE verification_results SET ended_ms=?,duration_ms=?,exit_code=?,status=?,output=? WHERE id=?")
-        .bind(ended).bind(elapsed).bind(code).bind(status).bind((!output.is_null()).then(||output.to_string())).bind(&id).execute(&mut *tx).await?;
-    let result = json!({"id":id,"session_id":sid,"command":command,"cwd":cwd,"started_ms":started,"ended_ms":ended,"duration_ms":elapsed,"status":status,"exit_code":code});
+    let sealed = protected
+        .then(|| crate::storage::details(&command, &output))
+        .transpose()?;
+    sqlx::query("UPDATE verification_results SET ended_ms=?,duration_ms=?,exit_code=?,status=?,output=?,sealed=? WHERE id=?")
+        .bind(ended).bind(elapsed).bind(code).bind(status).bind((!protected&&!output.is_null()).then(||output.to_string())).bind(sealed).bind(&id).execute(&mut *tx).await?;
+    let error_signature = (status != "passed").then(|| {
+        blake3::hash(json!([status, code, output]).to_string().as_bytes())
+            .to_hex()
+            .to_string()
+    });
+    let result = json!({"error_signature":error_signature,"id":id,"session_id":sid,"command":command,"cwd":cwd,"started_ms":started,"ended_ms":ended,"duration_ms":elapsed,"status":status,"exit_code":code});
     event(
         &mut tx,
         sid,
@@ -122,9 +169,20 @@ async fn drain<R: AsyncRead + Unpin>(reader: Option<R>) -> std::io::Result<Value
 }
 pub async fn results(store: &Store, sid: &str) -> Result<Vec<Value>> {
     use sqlx::Row;
-    sqlx::query("SELECT * FROM verification_results WHERE session_id=? ORDER BY started_ms,id").bind(sid).fetch_all(&store.db).await?.iter().map(|r|Ok(json!({
-        "id":r.get::<String,_>("id"),"command":crate::store::parse(r,"command")?,"cwd":r.get::<String,_>("cwd"),"status":r.get::<String,_>("status"),
-        "started_ms":r.get::<i64,_>("started_ms"),"ended_ms":r.get::<Option<i64>,_>("ended_ms"),"duration_ms":r.get::<Option<i64>,_>("duration_ms"),
-        "exit_code":r.get::<Option<i32>,_>("exit_code"),"output":r.get::<Option<&str>,_>("output").map(serde_json::from_str::<Value>).transpose()?
-    }))).collect()
+    let rows =
+        sqlx::query("SELECT * FROM verification_results WHERE session_id=? ORDER BY started_ms,id")
+            .bind(sid)
+            .fetch_all(&store.db)
+            .await?;
+    rows.iter().map(|r|{
+        let details:Value=if let Some(bytes)=r.try_get::<Option<&[u8]>,_>("sealed")?{
+            serde_json::from_slice(&crate::storage::transform(bytes,false)?)?
+        }else{
+            json!({"command":crate::store::parse(r,"command")?,
+                "output":r.get::<Option<&str>,_>("output").map(serde_json::from_str::<Value>).transpose()?})
+        };
+        Ok(json!({"id":r.get::<String,_>("id"),"command":details["command"],"cwd":r.get::<String,_>("cwd"),"status":r.get::<String,_>("status"),
+            "started_ms":r.get::<i64,_>("started_ms"),"ended_ms":r.get::<Option<i64>,_>("ended_ms"),"duration_ms":r.get::<Option<i64>,_>("duration_ms"),
+            "exit_code":r.get::<Option<i32>,_>("exit_code"),"output":details["output"]}))
+    }).collect()
 }

@@ -1,0 +1,32 @@
+[package]
+name = "blackbox-desktop"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+default-run = "blackbox-desktop"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-notification = "2"
+rfd = { version = "0.18", default-features = false }
+blackbox-core = { path = "../../crates/blackbox-core" }
+serde.workspace = true
+serde_json.workspace = true
+toml = "1"
+anyhow.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version="0.61", features=["Win32_Storage_FileSystem"] }
+

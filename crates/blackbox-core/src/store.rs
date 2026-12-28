@@ -114,7 +114,10 @@ impl Store {
             .fetch_one(&self.db)
             .await?;
         ensure!(integrity == "ok", "SQLite quick_check failed");
-        let git = tokio::process::Command::new("git")
+        let mut program = tokio::process::Command::new("git");
+        #[cfg(windows)]
+        program.creation_flags(0x08000000);
+        let git = program
             .arg("--version")
             .output()
             .await
@@ -129,6 +132,13 @@ impl Store {
         Ok(json!(rows?))
     }
     pub async fn open(path: &Path, selected_root: Option<&Path>) -> Result<Self> {
+        Self::open_with_privacy(path, selected_root, false).await
+    }
+    pub async fn open_with_privacy(
+        path: &Path,
+        selected_root: Option<&Path>,
+        plaintext: bool,
+    ) -> Result<Self> {
         let dir = destination(path)?;
         if let Some(root) = selected_root {
             separate(&project_root(root)?, &dir)?;
@@ -184,6 +194,9 @@ impl Store {
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(10))
             .journal_mode(SqliteJournalMode::Wal)
+            .pragma("secure_delete", "ON")
+            .pragma("temp_store", "MEMORY")
+            .pragma("synchronous", "FULL")
             .pragma("max_page_count", "262144");
         let db = SqlitePoolOptions::new()
             .max_connections(4)
@@ -191,7 +204,46 @@ impl Store {
             .await?;
         sqlx::migrate!("./migrations").run(&db).await?;
         let store = Self { db, dir };
+        // Decide once, before exposing a writable handle. Existing histories
+        // require explicit conversion. Empty probes mark opted-in plaintext.
+        let mut tx = store.db.begin_with("BEGIN IMMEDIATE").await?;
+        let undecided: bool = sqlx::query_scalar(
+            "SELECT protected=0 AND probe IS NULL FROM storage_settings WHERE id=1",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if undecided {
+            let history:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions) OR EXISTS(SELECT 1 FROM projects) OR EXISTS(SELECT 1 FROM blobs) OR EXISTS(SELECT 1 FROM mcp_servers)").fetch_one(&mut *tx).await?;
+            if history || plaintext {
+                sqlx::query("UPDATE storage_settings SET probe=zeroblob(0)")
+                    .execute(&mut *tx)
+                    .await?;
+            } else {
+                let probe = crate::storage::transform(b"BlackBoxRecorder", true)?;
+                ensure!(
+                    crate::storage::transform(&probe, false)? == b"BlackBoxRecorder",
+                    "protection check failed"
+                );
+                sqlx::query("UPDATE storage_settings SET protected=1,probe=?")
+                    .bind(probe)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        tx.commit().await?;
+        let probe: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT CASE WHEN protected=1 THEN coalesce(probe,zeroblob(0)) END FROM storage_settings WHERE id=1")
+                .fetch_one(&store.db)
+                .await?;
+        if let Some(probe) = probe {
+            ensure!(!plaintext, "cannot downgrade an existing protected store");
+            ensure!(
+                crate::storage::transform(&probe, false)? == b"BlackBoxRecorder",
+                "cannot unlock this store"
+            );
+        }
         store.recover().await?;
+        crate::recovery::reconcile(&store).await?;
         Ok(store)
     }
 
@@ -336,7 +388,7 @@ impl Store {
         correlation: Option<&str>,
         data: Value,
     ) -> Result<()> {
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         event(&mut tx, sid, source, kind, correlation, data).await?;
         tx.commit().await?;
         Ok(())
@@ -351,7 +403,7 @@ impl Store {
                 .fetch_all(&self.db)
                 .await?;
         rows.iter().map(|r|Ok(json!({"id":r.get::<i64,_>("id"),"version":r.get::<i64,_>("version"),"at_ms":r.get::<i64,_>("at_ms"),"session_id":sid,
-            "kind":r.get::<String,_>("kind"),"source":r.get::<String,_>("source"),"request_id":r.get::<Option<String>,_>("correlation"),"metadata":parse(r,"metadata")?}))).collect()
+            "kind":r.get::<String,_>("kind"),"source":r.get::<String,_>("source"),"request_id":r.get::<Option<String>,_>("correlation"),"metadata":crate::storage::event_metadata(r)?}))).collect()
     }
 }
 pub(crate) fn parse(row: &SqliteRow, key: &str) -> Result<Value> {
@@ -372,19 +424,16 @@ pub(crate) async fn event(
     correlation: Option<&str>,
     data: Value,
 ) -> Result<()> {
-    let encoded = serde_json::to_string(&data)?;
-    if encoded.len() > 65536 {
-        return Err(RecordingError::EventTooLarge.into());
-    }
+    let (encoded, sealed) = crate::storage::event_fields(tx, data).await?;
     sqlx::query(
-        "INSERT INTO events(session_id,at_ms,source,kind,correlation,metadata) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO events(session_id,at_ms,source,kind,correlation,metadata,sealed) VALUES(?,?,?,?,?,?,?)",
     )
     .bind(sid)
     .bind(now())
     .bind(source)
     .bind(kind)
     .bind(correlation)
-    .bind(encoded)
+    .bind(encoded).bind(sealed)
     .execute(&mut **tx)
     .await?;
     Ok(())

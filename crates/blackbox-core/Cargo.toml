@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+futures-util = {version="0.3",default-features=false,features=["std"]}
+ring = "0.17.14"
+base64 = "0.22"
 anyhow.workspace = true
 axum.workspace = true
 reqwest.workspace = true
@@ -25,3 +28,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security_Authorization", "Win32_Security_Cryptography","Wdk_Storage_FileSystem","Win32_System_IO"] }

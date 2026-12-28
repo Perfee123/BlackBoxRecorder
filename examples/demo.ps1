@@ -12,7 +12,7 @@ $records = Join-Path $demo 'recordings'
 $utf8 = New-Object Text.UTF8Encoding($false)
 
 function Invoke-Bbr([string[]]$Arguments) {
-    $output = & $bbr --data-dir $records @Arguments
+    $output = & $bbr --json --data-dir $records @Arguments
     if ($LASTEXITCODE -ne 0) { throw "bbr $($Arguments[0]) exited with $LASTEXITCODE" }
     $output | ConvertFrom-Json
 }
@@ -20,7 +20,7 @@ function Invoke-Bbr([string[]]$Arguments) {
 function Start-Bbr([string[]]$Arguments) {
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $bbr
-    $info.Arguments = ((@('--data-dir', $records) + $Arguments) | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $info.Arguments = ((@('--json','--data-dir', $records) + $Arguments) | ForEach-Object { '"' + $_ + '"' }) -join ' '
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardInput = $true

@@ -46,7 +46,7 @@ async fn migrations_preserve_version_one_recordings() -> Result<()> {
     old.close().await;
     let store = Store::open(&dir, None).await?;
     let row = store.session("old-session").await?;
-    assert_eq!(store.schema_version().await?, 2);
+    assert_eq!(store.schema_version().await?, 4);
     assert_eq!(row["started_ms"], 10);
     assert!(row["root_identity"].is_null());
     assert_eq!(store.diagnostics().await?["sqlite_quick_check"], "ok");
@@ -205,7 +205,12 @@ async fn snapshots_are_deduplicated_bounded_and_comparable() -> Result<()> {
     let bytes: Vec<u8> = sqlx::query_scalar("SELECT data FROM blobs")
         .fetch_one(&store.db)
         .await?;
-    assert_eq!(&bytes, b"one");
+    assert_ne!(&bytes, b"one");
+    assert_eq!(
+        blackbox_core::recovery::preview(&store, a["id"].as_str().unwrap(), "a", true).await?["snapshot"]
+            ["text"],
+        "one"
+    );
     fs::write(root.join("b"), "two")?;
     fs::write(root.join("c"), "three")?;
     let b = checkpoint::create(&store, &rec.id, false, 2, 2).await?;
