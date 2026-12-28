@@ -1,9 +1,5 @@
 <p align="center">
-  <img src="docs/images/banner.webp" alt="BlackBox Recorder — The open-source flight recorder for AI-assisted development" width="100%">
-</p>
-
-<p align="center">
-  <img src="docs/images/icon.png" alt="BlackBox Recorder icon" width="44" height="44">
+  <img src="docs/images/icon.png" alt="BlackBox Recorder icon" width="100" height="100">
 </p>
 
 <h1 align="center">BlackBox Recorder</h1>
@@ -38,45 +34,47 @@ When a test starts failing after an AI-assisted coding session, find the exact c
 
 BlackBox Recorder stores all evidence locally in a single SQLite database shared by the **Windows desktop app** and the **`bbr` CLI** — with no cloud account, no telemetry, and AES-256-GCM + Windows DPAPI protection for sensitive content.
 
-## Screenshots
+<p align="center">
+  <img src="docs/images/banner.webp" alt="BlackBox Recorder — The open-source flight recorder for AI-assisted development" width="100%">
+</p>
 
-> Dark-mode captures from the Windows desktop app using the official `#101010` / `#141414` / `#1A1A1A` / `#FF4500` palette and bundled **Inter** + **JetBrains Mono** typography. The app ships with no sample recordings.
+## Screenshots
 
 ### Overview
 
-![BlackBox Recorder Overview in dark mode](docs/images/overview.png)
+![BlackBox Recorder Overview](docs/images/overview.png)
 
 ### Flight Recorder
 
-![BlackBox Recorder Flight Recorder full-width event table in dark mode](docs/images/flight-recorder.png)
+![BlackBox Recorder Flight Recorder](docs/images/flight-recorder.png)
 
 ### More Workspaces
 
-| MCP Manager & Gateway Topology | Analytics & Activity |
-| :---: | :---: |
+|                                 MCP Manager & Gateway Topology                                  |                                       Analytics & Activity                                       |
+| :---------------------------------------------------------------------------------------------: | :----------------------------------------------------------------------------------------------: |
 | [![MCP Manager with registered servers and topology](docs/images/mcp.png)](docs/images/mcp.png) | [![Analytics chart, metrics, and heatmap](docs/images/analytics.png)](docs/images/analytics.png) |
 
-| Selective Recovery & File Browser | AI Agents Setup |
-| :---: | :---: |
+|                                   Selective Recovery & File Browser                                   |                                         AI Agents Setup                                          |
+| :---------------------------------------------------------------------------------------------------: | :----------------------------------------------------------------------------------------------: |
 | [![Recovery workspace with file tree and viewer](docs/images/recovery.png)](docs/images/recovery.png) | [![AI Agents diagnostics and integration setup](docs/images/agents.png)](docs/images/agents.png) |
 
-| Project Memory | Settings |
-| :---: | :---: |
+|                                        Project Memory                                        |                                              Settings                                              |
+| :------------------------------------------------------------------------------------------: | :------------------------------------------------------------------------------------------------: |
 | [![Project Memory lessons and restrictions](docs/images/memory.png)](docs/images/memory.png) | [![Settings category navigation and controls](docs/images/settings.png)](docs/images/settings.png) |
 
 ## Features
 
-| Workspace | Capabilities |
-| :--- | :--- |
-| **Overview** | Session duration timer, 60-minute activity histogram, 4 primary metrics, file activity breakdown, recording coverage, checkpoints, and recent sessions. |
+| Workspace           | Capabilities                                                                                                                                                                                                                         |
+| :------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Overview**        | Session duration timer, 60-minute activity histogram, 4 primary metrics, file activity breakdown, recording coverage, checkpoints, and recent sessions.                                                                              |
 | **Flight Recorder** | Full-width developer event table with live following, category chips, search by path/tool/`#id`, honest attribution (`Filesystem` vs client-reported vs gateway-observed), and modal event detail inspector with GitHub-style diffs. |
-| **Guardian** | Development contracts with allowed, protected, and restricted paths, required verification checks, violation detection, and structured Proof of Work reports (copy & JSON export). |
-| **Recovery** | Searchable content snapshots, side-by-side and unified comparisons, bulk selection, two-pane recovery preview with conflict detection, safety copies, and recovery journal. |
-| **MCP Manager** | Separate Registered and Discovered views, native file/folder pickers, routing limits, per-tool permissions, connection topology, request history, and latency/error tracking. |
-| **Analytics** | Time-series activity charts, hourly heatmap, change breakdown, top file types, session comparisons, and MCP error rates with click-to-inspect drilldown. |
-| **Project Memory** | Scoped notes (`lesson`, `approach`, `restriction`, `fix`, `error`) per project identity with optional selective `stdio` MCP exposure. |
-| **Capsules** | Export and inspect portable evidence bundles (metadata-only or selected snapshots) with optional local DPAPI or portable 256-bit encryption. |
-| **AI Agents** | Launcher detection, configuration inspection, connection evidence tests, and integration setup for Codex, Claude Code, Google Antigravity, Cursor, Windsurf, GitHub Copilot, and generic JSONL bridges. |
+| **Guardian**        | Development contracts with allowed, protected, and restricted paths, required verification checks, violation detection, and structured Proof of Work reports (copy & JSON export).                                                   |
+| **Recovery**        | Searchable content snapshots, side-by-side and unified comparisons, bulk selection, two-pane recovery preview with conflict detection, safety copies, and recovery journal.                                                          |
+| **MCP Manager**     | Separate Registered and Discovered views, native file/folder pickers, routing limits, per-tool permissions, connection topology, request history, and latency/error tracking.                                                        |
+| **Analytics**       | Time-series activity charts, hourly heatmap, change breakdown, top file types, session comparisons, and MCP error rates with click-to-inspect drilldown.                                                                             |
+| **Project Memory**  | Scoped notes (`lesson`, `approach`, `restriction`, `fix`, `error`) per project identity with optional selective `stdio` MCP exposure.                                                                                                |
+| **Capsules**        | Export and inspect portable evidence bundles (metadata-only or selected snapshots) with optional local DPAPI or portable 256-bit encryption.                                                                                         |
+| **AI Agents**       | Launcher detection, configuration inspection, connection evidence tests, and integration setup for Codex, Claude Code, Google Antigravity, Cursor, Windsurf, GitHub Copilot, and generic JSONL bridges.                              |
 
 ## Installation
 
@@ -121,14 +119,14 @@ The default Windows store is `%LOCALAPPDATA%\BlackBoxRecorder`. Set `BLACKBOX_DA
 
 ### Default Keyboard Shortcuts
 
-| Shortcut | Action | Shortcut | Action |
-| :--- | :--- | :--- | :--- |
-| `Ctrl+K` | Global search & commands | `Ctrl+1`–`9` | Switch workspaces |
-| `Ctrl+P` | Switch project | `Ctrl+0` | Settings |
-| `Ctrl+J` | Switch session | `Ctrl+B` | Toggle sidebar |
-| `Ctrl+H` | Session history | `Ctrl+Shift+S` | Start / stop recording |
-| `Ctrl+O` | Add project | `Ctrl+Shift+P` | Create checkpoint |
-| `Ctrl+R` | Refresh workspace | `F1` | Help |
+| Shortcut | Action                   | Shortcut       | Action                 |
+| :------- | :----------------------- | :------------- | :--------------------- |
+| `Ctrl+K` | Global search & commands | `Ctrl+1`–`9`   | Switch workspaces      |
+| `Ctrl+P` | Switch project           | `Ctrl+0`       | Settings               |
+| `Ctrl+J` | Switch session           | `Ctrl+B`       | Toggle sidebar         |
+| `Ctrl+H` | Session history          | `Ctrl+Shift+S` | Start / stop recording |
+| `Ctrl+O` | Add project              | `Ctrl+Shift+P` | Create checkpoint      |
+| `Ctrl+R` | Refresh workspace        | `F1`           | Help                   |
 
 All shortcuts can be customized in **Settings → Keyboard Shortcuts**.
 
@@ -159,13 +157,13 @@ Use `--json` for structured output, `bbr events watch SESSION --jsonl` for live 
 
 ## Supported Integrations
 
-| Integration | Evidence Input |
-| :--- | :--- |
-| **Codex** | Noninteractive JSONL (`codex-import`) and compatible hooks |
-| **Claude Code** | Stream JSON and compatible lifecycle/tool hooks |
-| **Google Antigravity, Cursor, Windsurf, GitHub Copilot** | Supported lifecycle and tool hook formats |
-| **Generic clients** | Explicit BlackBox JSONL bridge |
-| **MCP clients** | Tools routed through the configured `stdio` or authenticated loopback HTTP gateway |
+| Integration                                              | Evidence Input                                                                     |
+| :------------------------------------------------------- | :--------------------------------------------------------------------------------- |
+| **Codex**                                                | Noninteractive JSONL (`codex-import`) and compatible hooks                         |
+| **Claude Code**                                          | Stream JSON and compatible lifecycle/tool hooks                                    |
+| **Google Antigravity, Cursor, Windsurf, GitHub Copilot** | Supported lifecycle and tool hook formats                                          |
+| **Generic clients**                                      | Explicit BlackBox JSONL bridge                                                     |
+| **MCP clients**                                          | Tools routed through the configured `stdio` or authenticated loopback HTTP gateway |
 
 Run `bbr client capabilities` to inspect exact adapter support. BlackBox Recorder is an independent open-source project and is not affiliated with any AI provider. Selecting a client label does **not** establish a live connection or identify the writer of disk changes.
 
@@ -175,7 +173,7 @@ Run `bbr client capabilities` to inspect exact adapter support. BlackBox Recorde
 - **Encryption at rest:** New Windows stores protect sensitive fields (snapshot bytes, memory bodies, captured verification args/output, MCP payloads, and server configs) using per-value **AES-256-GCM** with **Windows DPAPI**-wrapped keys. Operational metadata (paths, timestamps, tool names, hashes) remains visible.
 - **Opt-in capture:** Content snapshots, command arguments/output, MCP payload capture, and note sharing are explicit opt-in choices.
 - **Safe recovery:** Previews reject stale tokens, symlinks, hard links, and unsafe paths; replacements stage an exclusive sibling file, verify BLAKE3 hashes, and save a safety copy before handle-relative publication.
-- **Honest attribution:** Filesystem observations are marked as *unknown writer* unless independently supported by a routed gateway call or client report.
+- **Honest attribution:** Filesystem observations are marked as _unknown writer_ unless independently supported by a routed gateway call or client report.
 
 See [SECURITY.md](SECURITY.md) for the complete threat model and recovery boundary.
 
