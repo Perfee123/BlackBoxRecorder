@@ -1,4 +1,5 @@
 use crate::{
+    checkpoint::RecordingOptions,
     files::{self, Policy, Scan},
     git,
     store::{self, Store, event},
@@ -30,6 +31,9 @@ pub struct Recorder {
     watcher: RecommendedWatcher,
     watched: BTreeSet<PathBuf>,
     incoming: mpsc::Receiver<notify::Result<Event>>,
+    options: RecordingOptions,
+    git_state: Value,
+    overflow: Arc<std::sync::atomic::AtomicBool>,
     _lease: File,
 }
 impl Recorder {
@@ -39,6 +43,16 @@ impl Recorder {
         client: Option<&str>,
         extra: Vec<String>,
     ) -> Result<Self> {
+        Self::configured(store, root, client, extra, RecordingOptions::default()).await
+    }
+    pub async fn configured(
+        store: Store,
+        root: &Path,
+        client: Option<&str>,
+        extra: Vec<String>,
+        options: RecordingOptions,
+    ) -> Result<Self> {
+        options.validate()?;
         let root = store::project_root(root)?;
         store::separate(&root, &store.dir)?;
         ensure!(
@@ -51,10 +65,14 @@ impl Recorder {
             .await
             .unwrap_or_else(|e| json!({"available":false,"reason":e.to_string()}));
         let previous = read_tree(handle.clone(), policy.clone()).await?;
-        let (tx, incoming) = mpsc::channel(1024);
+        let (tx, incoming) = mpsc::channel(16384);
+        let overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dropped = overflow.clone();
         let watcher = notify::recommended_watcher(move |evt: notify::Result<Event>| {
             if !matches!(&evt,Ok(e) if matches!(e.kind,EventKind::Access(_))) {
-                let _ = tx.try_send(evt);
+                if tx.try_send(evt).is_err() {
+                    dropped.store(true, std::sync::atomic::Ordering::Release);
+                }
             }
         })?;
         let id = store::id();
@@ -69,6 +87,9 @@ impl Recorder {
             watcher,
             watched: BTreeSet::new(),
             incoming,
+            git_state: baseline.clone(),
+            options,
+            overflow,
             _lease: lease,
         };
         let dirs = rec.previous.dirs.clone();
@@ -85,7 +106,7 @@ impl Recorder {
             "recorder",
             "session.started",
             None,
-            json!({"baseline_files":rec.previous.files.len(),"client":client}),
+            json!({"baseline_files":rec.previous.files.len(),"client":client,"recording":rec.options}),
         )
         .await?;
         for (path, reason) in &rec.previous.issues {
@@ -100,6 +121,7 @@ impl Recorder {
             .await?;
         }
         tx.commit().await?;
+        rec.options.trigger(&rec.store, &rec.id, "start").await?;
         Ok(rec)
     }
     fn update_watches(&mut self, dirs: &BTreeSet<PathBuf>) {
@@ -126,6 +148,8 @@ impl Recorder {
     pub async fn run(mut self, stop: CancellationToken) -> Result<()> {
         let result = async {
             self.observe(stop).await?;
+            self.options.trigger(&self.store, &self.id, "end").await?;
+            self.observe_git().await?;
             // A changed ref does not identify the actor or the Git command.
             let session = self.store.session(&self.id).await?;
             let baseline = &session["git_baseline"];
@@ -158,58 +182,197 @@ impl Recorder {
             .await?;
         result
     }
+    async fn observe_git(&mut self) -> Result<()> {
+        if self.git_state["available"] != true {
+            return Ok(());
+        }
+        files::check_anchor(&self.root, &self.handle)?;
+        let Ok(next) = git::inspect(&self.root, &self.policy).await else {
+            return Ok(());
+        };
+        files::check_anchor(&self.root, &self.handle)?;
+        if next["available"] != true {
+            return Ok(());
+        }
+        for (key, kind) in [
+            ("head", "git.head_changed"),
+            ("branch", "git.branch_changed"),
+        ] {
+            if next[key] != self.git_state[key] {
+                self.store
+                    .record(
+                        &self.id,
+                        "git",
+                        kind,
+                        None,
+                        json!({"previous":self.git_state[key],"current":next[key]}),
+                    )
+                    .await?;
+            }
+        }
+        if next["changes"] != self.git_state["changes"] {
+            let changes = next["changes"].as_array().unwrap();
+            let sample: Vec<_> = changes
+                .iter()
+                .take(40)
+                .filter(|v| v.to_string().len() <= 1024)
+                .collect();
+            self.store
+                .record(
+                    &self.id,
+                    "git",
+                    "git.worktree_changed",
+                    None,
+                    json!({"entries":changes.len(),"changes":sample}),
+                )
+                .await?;
+        }
+        self.git_state = next;
+        Ok(())
+    }
     async fn observe(&mut self, stop: CancellationToken) -> Result<()> {
         let mut last = Instant::now();
-        let mut dirty = true;
-        let mut renames = vec![];
-        let mut from = None;
-        let mut tick = tokio::time::interval(Duration::from_millis(200));
+        let mut last_git = last;
+        let mut point = last;
+        let mut tick = tokio::time::interval(Duration::from_millis(150));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut initial = true;
         loop {
-            tokio::select! {
-                _=stop.cancelled()=>{self.reconcile(&renames).await?;return Ok(())},
-                _=tick.tick()=>{
-                    let state:String=sqlx::query_scalar("SELECT status FROM sessions WHERE id=?").bind(&self.id).fetch_one(&self.store.db).await?;
-                    // Full rescans hash every byte. Keep the short fallback for
-                    // missed watches, and use notifications between large-tree audits.
-                    let healthy=self.watched.len()==self.previous.dirs.len();
-                    let interval=if healthy && self.previous.files.len()>=1000 {15} else {3};
-                    if dirty || last.elapsed()>=Duration::from_secs(interval) || state!="running" {
-                        self.reconcile(&renames).await?;
-                        dirty=false;
-                        renames.clear();
-                        last=Instant::now();
-                    }
-                    if state!="running" {return Ok(())}
-                }
-                Some(evt)=self.incoming.recv()=>{
-                    dirty=true;
-                    if let Ok(e)=evt && renames.len()<1024 {
-                        let relative=|p:&Path|p.strip_prefix(&self.root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
-                        let pending=from.take();
-                        match (e.kind,e.paths.as_slice()) {
-                            (EventKind::Modify(ModifyKind::Name(RenameMode::Both)),[a,b])=>{
-                                if let (Some(a),Some(b))=(relative(a),relative(b)){renames.push((a,b,false));}
-                            }
-                            (EventKind::Modify(ModifyKind::Name(RenameMode::From)),[a])=>from=relative(a),
-                            (EventKind::Modify(ModifyKind::Name(RenameMode::To)),[b])=>{
-                                if let (Some(a),Some(b))=(pending,relative(b)){renames.push((a,b,true));}
-                            }
-                            _=>{}
-                        }
-                    } else { from=None; }
-                }
+            tokio::select! {_=stop.cancelled()=>{},_=tick.tick()=>{}}
+            let running: bool =
+                sqlx::query_scalar("SELECT status='running' FROM sessions WHERE id=?")
+                    .bind(&self.id)
+                    .fetch_one(&self.store.db)
+                    .await?;
+            let ending = !running || stop.is_cancelled();
+            let interval = if self.watched.len() == self.previous.dirs.len()
+                && self.previous.files.len() >= 1000
+            {
+                15
+            } else {
+                3
+            };
+            if initial
+                || ending
+                || !self.incoming.is_empty()
+                || last.elapsed() >= Duration::from_secs(interval)
+            {
+                self.reconcile().await?;
+                last = Instant::now();
+                initial = false;
+            }
+            if ending {
+                return Ok(());
+            }
+            if self.options.interval_seconds > 0
+                && point.elapsed().as_secs() >= self.options.interval_seconds
+            {
+                self.options
+                    .trigger(&self.store, &self.id, "interval")
+                    .await?;
+                point = Instant::now();
+            }
+            if last_git.elapsed().as_secs() >= 5 {
+                self.observe_git().await?;
+                last_git = Instant::now();
             }
         }
     }
-    async fn reconcile(&mut self, renames: &[(String, String, bool)]) -> Result<()> {
+    async fn reconcile(&mut self) -> Result<()> {
+        let mut renames = vec![];
+        let mut pending = None;
+        let mut edges = vec![];
+        let mut writes = std::collections::BTreeMap::<String, u64>::new();
+        let mut gap = self
+            .overflow
+            .swap(false, std::sync::atomic::Ordering::AcqRel);
+        let relative = |p: &Path| {
+            let name = p
+                .strip_prefix(&self.root)
+                .ok()?
+                .to_str()?
+                .replace('\\', "/");
+            (!name.is_empty()
+                && !name
+                    .split('/')
+                    .any(|part| part == ".." || self.policy.excluded(part)))
+            .then_some(name)
+        };
+        for _ in 0..self.incoming.len() {
+            let Ok(Ok(e)) = self.incoming.try_recv() else {
+                gap = true;
+                continue;
+            };
+            gap |= e.need_rescan();
+            let from = pending.take();
+            match (e.kind, e.paths.as_slice()) {
+                (EventKind::Create(_), [p]) => {
+                    if let Some(p) = relative(p) {
+                        edges.push(("file.created", None, p))
+                    }
+                }
+                (EventKind::Remove(_), [p]) => {
+                    if let Some(p) = relative(p) {
+                        edges.push(("file.deleted", None, p))
+                    }
+                }
+                (EventKind::Modify(ModifyKind::Name(RenameMode::Both)), [a, b]) => {
+                    if let (Some(a), Some(b)) = (relative(a), relative(b)) {
+                        renames.push((a.clone(), b.clone(), false));
+                        edges.push(("file.renamed", Some(a), b));
+                    }
+                }
+                (EventKind::Modify(ModifyKind::Name(RenameMode::From)), [a]) => {
+                    pending = relative(a)
+                }
+                (EventKind::Modify(ModifyKind::Name(RenameMode::To)), [b]) => {
+                    if let (Some(a), Some(b)) = (from, relative(b)) {
+                        renames.push((a.clone(), b.clone(), true));
+                        edges.push(("file.renamed", Some(a), b));
+                    }
+                }
+                (EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Any), [p]) => {
+                    if let Some(p) = relative(p) {
+                        *writes.entry(p).or_default() += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
         files::check_anchor(&self.root, &self.handle)?;
         let mut next = read_tree(self.handle.clone(), self.policy.clone()).await?;
         files::check_anchor(&self.root, &self.handle)?;
         self.update_watches(&next.dirs);
         let mut tx = self.store.db.begin().await?;
         let mut paired = BTreeSet::new();
-        for (a, b, inferred) in renames {
+        if gap {
+            event(&mut tx,&self.id,"recorder","watcher.gap",None,json!({"status":"warning","message":"Notifications lost. Reconciled current file hashes."})).await?;
+        }
+        // Preserve complete transient lifetimes without duplicating scan-confirmed changes.
+        let mut transient = BTreeSet::new();
+        for (kind, from, path) in edges {
+            if self.previous.files.contains_key(&path)
+                || (next.files.contains_key(&path) && kind != "file.renamed")
+                || next.dirs.contains(Path::new(&path))
+            {
+                continue;
+            }
+            let keep = match kind {
+                "file.created" => transient.insert(path.clone()),
+                "file.renamed" => {
+                    from.as_ref().is_some_and(|a| transient.remove(a))
+                        && transient.insert(path.clone())
+                }
+                _ => transient.remove(&path),
+            };
+            if keep {
+                if next.files.contains_key(&path) {
+                    paired.insert(path.clone());
+                }
+                event(&mut tx,&self.id,"filesystem",kind,None,json!({"path":path,"from":from,"after":next.files.get(&path),"evidence":"notification_only","inferred":from.is_some()})).await?;
+            }
+        }
+        for (a, b, inferred) in &renames {
             if !paired.contains(a)
                 && !paired.contains(b)
                 && self.previous.files.contains_key(a)
@@ -257,7 +420,7 @@ impl Recorder {
                         "file.deleted"
                     },
                     None,
-                    json!({"path":path,"before":before,"after":after}),
+                    json!({"path":path,"before":before,"after":after,"write_notifications":writes.get(path)}),
                 )
                 .await?;
             }
@@ -274,13 +437,19 @@ impl Recorder {
                         "file.created"
                     },
                     None,
-                    json!({"path":path,"after":after}),
+                    json!({"path":path,"after":after,"write_notifications":writes.get(path)}),
                 )
                 .await?;
             }
         }
         tx.commit().await?;
+        let changed = self.previous.files != next.files;
         self.previous = next;
+        if changed && self.store.running(&self.id).await.is_ok() {
+            self.options
+                .trigger(&self.store, &self.id, "changes")
+                .await?;
+        }
         Ok(())
     }
 }

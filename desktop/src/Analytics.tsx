@@ -23,7 +23,6 @@ import {
   Status,
   Empty,
   Virtual,
-  capitalize,
   date,
   duration,
   bytes,
@@ -36,10 +35,37 @@ export type Tool = {
   tool: string;
   calls: number;
   errors: number;
+  error_rate_pct?: number;
   mean_ms: number | null;
   request_bytes: number;
   response_bytes: number;
   estimated_traffic_tokens: number;
+};
+type BreakdownItem = {
+  key: string;
+  label: string;
+  count: number;
+  pct: number;
+  color: string;
+};
+type AnalyticsInsights = {
+  total_events: number;
+  total_file_changes: number;
+  total_findings: number;
+  checks_passed: number;
+  checks_failed: number;
+  total_checkpoints: number;
+  total_restored: number;
+  total_mcp_calls: number;
+  total_mcp_errors: number;
+  checks_pass_rate: string;
+  checks_fail_rate: string;
+  mcp_error_rate: string;
+  active_hour_buckets: number;
+  peak_hour_events: number;
+  change_breakdown: BreakdownItem[];
+  top_file_types: BreakdownItem[];
+  agent_reports: BreakdownItem[];
 };
 type Report = {
   comparison: [string, number, number, number, number][];
@@ -48,6 +74,7 @@ type Report = {
   duration: number;
   series: number[][];
   tools: Tool[];
+  insights?: AnalyticsInsights;
 };
 export function Tools({ data }: { data: Tool[] }) {
   return (
@@ -69,7 +96,8 @@ export function Tools({ data }: { data: Tool[] }) {
             count={data.length}
             item={(i) => {
               const t = data[i];
-              const pct = t.calls ? (100 * t.errors) / t.calls : 0;
+              const pct =
+                t.error_rate_pct ?? (t.calls ? (100 * t.errors) / t.calls : 0);
               return (
                 <div className="toolRow">
                   <code className="mono truncate" title={t.server}>
@@ -648,23 +676,32 @@ function Insights({
   total: (i: number) => number;
   setMetric: (i: number) => void;
 }) {
-  const hours = new Map(d.breakdown.hours),
-    peak = Math.max(1, ...hours.values()),
-    tests = total(3) + total(4);
-  const calls = d.tools.reduce((n, t) => n + t.calls, 0),
-    errors = d.tools.reduce((n, t) => n + t.errors, 0);
-  const rate = (n: number, d: number) =>
-    d ? ((100 * n) / d).toFixed(1) + "%" : "—";
+  const hours = new Map(d.breakdown.hours);
+  const ins = d.insights;
+  const peak = Math.max(1, ins?.peak_hour_events ?? 1);
+  const cards: [string, string | number, number][] = [
+    ["Snapshots & hashes", ins?.total_checkpoints ?? total(5), 5],
+    ["Restored files", ins?.total_restored ?? total(6), 6],
+    ["Checks passed", ins?.checks_pass_rate ?? "—", 3],
+    ["Checks failed", ins?.checks_fail_rate ?? "—", 4],
+    ["MCP error rate", ins?.mcp_error_rate ?? "—", 7],
+  ];
+  const panels: { key: "changes" | "types"; title: string; items: BreakdownItem[] }[] = [
+    {
+      key: "changes",
+      title: "Change breakdown",
+      items: ins?.change_breakdown ?? [],
+    },
+    {
+      key: "types",
+      title: "Top file types",
+      items: ins?.top_file_types ?? [],
+    },
+  ];
   return (
     <>
       <div className="insightGrid">
-        {[
-          ["Snapshots & hashes", total(5), 5],
-          ["Restored files", total(6), 6],
-          ["Checks passed", rate(total(3), tests), 3],
-          ["Checks failed", rate(total(4), tests), 4],
-          ["MCP error rate", rate(errors, calls), 7],
-        ].map(([k, v, i]) => (
+        {cards.map(([k, v, i]) => (
           <button key={k} onClick={() => setMetric(Number(i))}>
             <small>{k}</small>
             <strong>{v}</strong>
@@ -711,53 +748,33 @@ function Insights({
             <small>23:00</small>
           </div>
           <p>
-            {hours.size} active weekday / hour combinations · Peak{" "}
-            {Math.max(0, ...hours.values())} events
+            {ins?.active_hour_buckets ?? hours.size} active weekday / hour combinations · Peak{" "}
+            {ins?.peak_hour_events ?? 0} events
           </p>
         </section>
-        {[
-          ["changes", "Change breakdown"],
-          ["types", "Top file types"],
-        ].map(([key, title]) => (
+        {panels.map(({ key, title, items }) => (
           <section className="analyticsPanel" key={key}>
             <h2>{title}</h2>
-            {!d.breakdown[key].length && <p className="muted">No file activity</p>}
-            {d.breakdown[key].map(([k, n]) => {
-              const label =
-                key === "changes"
-                  ? capitalize(k.replace("file.", ""))
-                  : k === "no extension"
-                    ? "No extension"
-                    : `.${k}`;
-              const color =
-                key === "changes"
-                  ? ({
-                      "file.created": "var(--positive)",
-                      "file.modified": "var(--muted)",
-                      "file.deleted": "var(--red)",
-                      "file.renamed": "var(--orange)",
-                    }[k] ?? "var(--muted)")
-                  : "var(--muted)";
-              return (
-                <div className="distribution" key={k}>
-                  <span
-                    className={"truncate" + (key === "types" ? " mono" : "")}
-                    style={{ fontWeight: key === "changes" ? 500 : 400 }}
-                  >
-                    {label}
-                  </span>
-                  <span className="meter">
-                    <i
-                      style={{
-                        width: (n / d.breakdown[key][0][1]) * 100 + "%",
-                        background: color,
-                      }}
-                    />
-                  </span>
-                  <b>{n}</b>
-                </div>
-              );
-            })}
+            {!items.length && <p className="muted">No file activity</p>}
+            {items.map((item) => (
+              <div className="distribution" key={item.key}>
+                <span
+                  className={"truncate" + (key === "types" ? " mono" : "")}
+                  style={{ fontWeight: key === "changes" ? 500 : 400 }}
+                >
+                  {item.label}
+                </span>
+                <span className="meter">
+                  <i
+                    style={{
+                      width: item.pct + "%",
+                      background: item.color,
+                    }}
+                  />
+                </span>
+                <b>{item.count}</b>
+              </div>
+            ))}
           </section>
         ))}
       </div>

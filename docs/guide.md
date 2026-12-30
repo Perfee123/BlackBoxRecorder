@@ -34,7 +34,7 @@ $point = (& $bbr checkpoint create $sid --snapshot --json | ConvertFrom-Json).id
 
 Ctrl+C stops watching. Use `session stop $sid` after any live imports, verification or gateway calls. The foreground recorder flushes the final scan and exits. It also handles Ctrl+C. The next store open reconciles abandoned session leases and marks unfinished operations with unknown outcomes. A crash timestamp reflects detection time. An interrupted session might lack a final Git comparison.
 
-`verify` runs literal argv in the selected root. The exit status, timing, program, count, BLAKE3 argv fingerprint and recognizable direct Git subcommand are recorded. `--record-args` saves the literal argument array. `--capture-output` stores up to 8 KiB per stream. Omit both when arguments or output might be private. The fingerprint lets observers test guesses about command arguments. Keep secrets out of commands.
+`verify` runs literal argv in the selected root. The exit status, timing, program, count, BLAKE3 argv fingerprint and recognizable direct Git subcommand are recorded. `--record-args` saves the argument array with best-effort secret redaction. `--capture-output` stores up to 8 KiB per stream. Omit both when arguments or output might be private. The fingerprint lets observers test guesses about command arguments. Keep secrets out of commands.
 
 ## Contracts and the proof-of-work report
 
@@ -174,18 +174,34 @@ After disconnecting, remove a note with `& $bbr memory delete $sid $note.id`. De
 
 ## Client adapters
 
+A session label never establishes a client connection. In **AI Agents**, select the client and choose **Set up / repair**. Review the project file and executable path before confirming. BlackBox only creates missing files. Merge settings yourself if a file already exists. The installed bridge must be next to the desktop executable. Review the client’s trust prompt and open a new conversation. **Test integration** checks the launcher, matching project configuration, observed reports and live stream lease without injecting evidence. A hook runs on demand and cannot prove a persistent connection.
+
+For [Codex](https://developers.openai.com/codex/noninteractive/) or [Claude Code](https://code.claude.com/docs/en/headless), choose the stream or hook route for a given run. Start the recorder in one terminal. Run one selected pipeline in another terminal **from the same project directory**, with the same store and recording ID.
+
+```powershell
+& $bbr --json session start --project . --auto start,end,changes,before_edit,before_verify,passed --auto-snapshot --interval-seconds 300 --keep-auto 20 --output-bytes 2048
+# In the second terminal set $sid to the ID printed above.
+codex exec --json "Run the existing tests" | & $bbr client stream $sid codex
+claude -p "Run the existing tests" --verbose --output-format stream-json | & $bbr client stream $sid claude
+```
+
+In **Settings → Recording**, choose the command and output limit. The default is metadata only. Opting in stores bounded, best-effort redacted previews under the store’s payload protection policy. Redaction cannot identify all secrets. Leave it off when tools may print sensitive data. Merged output remains merged. Observed time between reports includes delivery delays. Token counts and model names appear only when reported. Assistant prose and reasoning blocks are ignored.
+
+In **Settings → Checkpoints and Recovery**, choose triggers and storage mode for future sessions. Without `--auto-snapshot`, automatic checkpoints contain only hashes. Automatic snapshots have a 64 MiB capture and 256 MiB store limit. Repeated states can reference an existing checkpoint. Retention removes older automatic points within the session and keeps manual and recovery points. Add exclusions for any project-specific sensitive content. Blocking pre-tool hooks can save a state before the edit. Stream notifications arrive asynchronously and may arrive after execution. File imports do not trigger historical checkpoints. The watcher can capture transient paths but cannot recover vanished bytes or prove the writer. Check for watcher gaps.
+
+
 ```powershell
 & $bbr client capabilities
 '{"type":"verification","command":"cargo test","exit_code":0}' | & $bbr client import $sid generic
 ```
 
-Pipe selected UTF-8 JSON Lines to `client import SESSION ADAPTER`. Each line is bounded at 1 MiB. Blank lines are ignored, oversized or unrecognized records count as skipped and malformed JSON stops the import. Event time is import time. Reimporting appends observations. No private logs are searched.
+Pipe selected UTF-8 JSON Lines to `client import SESSION ADAPTER`. Each line is bounded at 1 MiB. Blank lines are ignored, oversized or unrecognized records count as skipped and malformed JSON stops the import. Event time is import time. Reimporting can append observations. Repeated matching tool deliveries with the same thread, item, path and phase are suppressed when possible. No private logs are searched.
 
-- **generic** accepts `start`, `end`, `command`, `verification`, `error`, `tool` and `mcp` in the `type` field. Supply `command` and integer `exit_code` for commands, `tool` and boolean `failed` for tools, and optional numeric `usage.input_tokens` and `usage.output_tokens` on end. Command text becomes a hash. A verification claim cannot satisfy a contract.
+- **generic** accepts `start`, `end`, `command`, `verification`, `error`, `tool` and `mcp` in the `type` field. Supply `command` and integer `exit_code` for commands, `tool` and boolean `failed` for tools, and optional numeric `usage.input_tokens` and `usage.output_tokens` on end. Command text defaults to a hash. A verification claim cannot satisfy a contract.
 - **codex** accepts [Codex exec JSONL](https://developers.openai.com/codex/noninteractive/). The original `client codex-import SESSION` is still supported. Thread and turn events, recognized command items, MCP completions, errors and usage counts are retained.
-- **claude** accepts [Claude Code stream JSON](https://code.claude.com/docs/en/headless). Use `-p`, `--verbose` and `--output-format stream-json` in the client. The adapter projects initialization, assistant tool uses, user tool results and final outcome and usage fields. It ignores model prose and tool output.
+- **claude** accepts [Claude Code stream JSON](https://code.claude.com/docs/en/headless). Use `-p`, `--verbose` and `--output-format stream-json` in the client. The adapter projects initialization, assistant tool uses, user tool results and final outcome and usage fields. It ignores model prose. Tool responses require opt-in preview capture.
 
-For one native hook payload, set the client’s command to the absolute executable with `--data-dir STORE client hook SESSION ADAPTER`. It reads one JSON object from stdin, returns neutral output for observation and a client-specific response on a matching pre-action. Use project-scoped settings only in a trusted disposable directory. Remove hooks when stopping the session. Do not overwrite existing configuration.
+For one native hook payload, set the client’s command to the absolute executable with `--data-dir STORE client hook SESSION ADAPTER`. It reads one JSON object from stdin, returns neutral output for observation and a client-specific response on a matching pre-action. Use a trusted project. Replace SESSION with `auto` for single-workspace hooks supplying the exact project root. The bridge refuses ambiguous recordings and ignores unmatched roots. Explicit session IDs remain available for compatible hooks without workspace evidence. Remove stale fixed-ID hooks when stopping the session.
 
 | Adapter | Recognized hook input |
 | --- | --- |
@@ -196,19 +212,7 @@ For one native hook payload, set the client’s command to the absolute executab
 
 Cursor and Windsurf use exit 2 for blocked supported pre-actions. Approval-required matches fall back to denial there and in the gateway. Generic JSONL is observation only. Configure only a trusted workspace, review the vendor prompt, test a harmless denial and remove only your own entry at session end. Use `bbr client activity SESSION` for connected gateway observations and reported threads. Confirmed means direct observation of the gateway connection. Reported events are correlated. Files remain unknown unless a completed recognized write matches the path within ten seconds, which still cannot prove writer identity. No system-wide ETW session or inferred process identity is used.
 
-Example Antigravity App workspace `.agents/hooks.json` for paths without spaces. Replace both paths and SESSION with current values before use. This example observes session start only.
-
-```json
-{
-  "bbr-observer": {
-    "SessionStart": [
-      {"type":"command","command":"C:\\tools\\bbr.exe --data-dir C:\\records client hook SESSION antigravity","timeout":10}
-    ]
-  }
-}
-```
-
-The live Windows check used App 2.43.1.0 and a temporary workspace with SessionStart, PostToolUse matched to `write_file`, and Stop. The recorder saw the three hook events and separately observed the client's new file. No global settings were changed.
+The [Antigravity workspace hook format](https://antigravity.google/docs/hooks/) uses `.agents/hooks.json`. The setup preview places command handlers directly in PreInvocation and PostInvocation. PreToolUse and PostToolUse each wrap a command list in a matcher group. This layout was verified with Antigravity App 2.43.1.0. Claude Desktop supports routed MCP traffic only. No client is connected by selecting its label.
 
 ### Optional live Codex check
 

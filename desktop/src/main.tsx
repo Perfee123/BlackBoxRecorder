@@ -394,6 +394,7 @@ export default function App() {
           root,
           client: draft.client,
           exclude: patterns(draft.exclude),
+          recording: prefs.recording,
         });
         set({
           root,
@@ -652,8 +653,11 @@ export default function App() {
               />
               <p className="mt-2">
                 BlackBox Recorder creates the session and starts recording
-                immediately. Monitors file changes and Git state; client events
-                require a hook or import.
+                immediately. The client label alone records files and Git.
+                Connect hooks or a live stream in AI Agents.
+                {prefs.recording.output_bytes > 0 && " Redacted command and output capture is enabled."}
+                {(prefs.recording.triggers.length > 0 || prefs.recording.interval_seconds > 0) &&
+                  (prefs.recording.snapshot ? " Automatic snapshots include file contents." : " Automatic checkpoints store hashes only.")}
               </p>
             </>
           ) : modal === "stop" ? (

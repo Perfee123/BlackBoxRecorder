@@ -51,6 +51,9 @@ export default function Settings({ home, session, roots, open }: PageProps) {
   const [ask, confirm] = useState(false),
     [askReset, setAskReset] = useState(false),
     [details, inspect] = useState<unknown>();
+  const exclusions = useData<string[]>("exclusions");
+  const updateCapture = (change: Partial<typeof p.recording>) =>
+    set({ recording: { ...p.recording, ...change } });
   const storage = useData<Usage>("usage"),
     d = storage.data;
   const startup = useQuery({ queryKey: ["startup"], queryFn: isEnabled });
@@ -483,6 +486,28 @@ export default function Settings({ home, session, roots, open }: PageProps) {
                   />
                 </Row>
                 <Row
+                  label="Automatic checkpoints" hint="For new recordings. Blocking pre-tool hooks can capture before execution. Streams capture when a start event arrives.">
+                  <select aria-label="Automatic checkpoint type" value={String(p.recording.snapshot)} onChange={e=>updateCapture({snapshot:e.target.value==="true"})}>
+                    <option value="false">Hashes only</option>
+                    <option value="true">Include file contents</option>
+                  </select>
+                </Row>
+                {Object.entries({start:"At recording start",end:"At recording end",before_edit:"Before supported edits",changes:"After a batch of file changes",before_verify:"Before verification",passed:"After verification passes"}).map(([key,label]) =>
+                  <Row key={key} label={label}>
+                    <Toggle label={label} value={p.recording.triggers.includes(key)} set={on=>updateCapture({triggers:on?[...p.recording.triggers,key]:p.recording.triggers.filter(v=>v!==key)})}/>
+                  </Row>)}
+                <Row label="Checkpoint interval">
+                  <select aria-label="Interval" value={p.recording.interval_seconds} onChange={e=>updateCapture({interval_seconds:Number(e.target.value)})}>
+                    <option value={0}>Off</option>
+                    {[1,5,15,30,60].map(n=><option key={n} value={n*60}>{n} min</option>)}
+                  </select>
+                </Row>
+                <Row label="Keep automatic checkpoints per session" hint="Manual checkpoints are retained. Automatic snapshots use a 64 MiB capture limit and a 256 MiB store budget.">
+                  <select aria-label="Keep automatic checkpoints" value={p.recording.keep} onChange={e=>updateCapture({keep:Number(e.target.value)})}>
+                    {[5,10,20,50,100,200].map(n=><option key={n}>{n}</option>)}
+                  </select>
+                </Row>
+                <Row
                   label="Hide unchanged files by default"
                   hint="Focus comparison views on modified, added, or deleted files."
                 >
@@ -498,13 +523,24 @@ export default function Settings({ home, session, roots, open }: PageProps) {
               <>
                 <Row
                   label="Extra exclusions"
-                  hint="Comma-separated patterns for new recordings."
+                  hint="Comma-separated file or directory names. Each pattern can use one * wildcard and matches any depth, ignoring case."
                 >
                   <input
                     aria-label="Extra exclusions"
                     value={p.exclude}
                     onChange={(e) => set({ exclude: e.target.value })}
                   />
+                </Row>
+                <details className="pad">
+                  <summary>Built-in exclusions for monitoring and snapshots</summary>
+                  <p>These protect common secrets and skip generated content. Add project-specific exclusions for sensitive files.</p>
+                  <code>{exclusions.data?.join(", ")}</code>
+                </details>
+                <Row label="Command and tool previews" hint="Applies to new sessions. Saves redacted commands, arguments, tool responses and output per field. Redaction can miss secrets.">
+                  <select aria-label="Capture limit" value={p.recording.output_bytes} onChange={e => updateCapture({output_bytes:Number(e.target.value)})}>
+                    <option value={0}>Metadata only</option>
+                    {[512,2048,4096,8192].map(n=><option key={n} value={n}>{n} bytes</option>)}
+                  </select>
                 </Row>
                 <Row label="Follow live events">
                   <Toggle

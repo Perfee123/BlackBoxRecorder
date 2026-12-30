@@ -439,9 +439,20 @@ impl Contract {
     }
 }
 pub(crate) fn input_path(v: &Value) -> Option<&str> {
-    ["Path", "file_path", "path"]
-        .iter()
-        .find_map(|k| v[k].as_str())
+    [
+        "Path",
+        "file_path",
+        "path",
+        "AbsolutePath",
+        "TargetFile",
+        "FilePath",
+        "filePath",
+        "file",
+        "filePathAbsolute",
+        "ImagePath",
+    ]
+    .iter()
+    .find_map(|k| v[k].as_str())
 }
 pub(crate) fn install_command(s: &str) -> bool {
     let mut words = s.split_whitespace();

@@ -147,6 +147,19 @@ async fn run(cli: Cli, out: display::Output) -> Result<u8> {
         Command::Client(Client::Capabilities)
         | Command::Contract(ContractCmd::Create { .. } | ContractCmd::Inspect { .. })
         | Command::Capsule(Capsule::Inspect { .. }) => unreachable!(),
+        Command::Client(Client::Stream { session, agent }) => {
+            ensure!(
+                !std::io::stdin().is_terminal(),
+                "pipe live client JSONL via stdin"
+            );
+            client::stream(
+                &store,
+                &session,
+                &agent,
+                tokio::io::BufReader::new(tokio::io::stdin()),
+            )
+            .await?
+        }
         Command::Client(Client::Import { session, agent }) => {
             ensure!(!std::io::stdin().is_terminal(), "pipe JSON Lines via stdin");
             client::import(
@@ -326,8 +339,26 @@ async fn run(cli: Cli, out: display::Output) -> Result<u8> {
                 project,
                 client,
                 exclude,
+                auto,
+                interval_seconds,
+                auto_snapshot,
+                keep_auto,
+                output_bytes,
             } => {
-                let recorder = Recorder::start(store, &project, client.as_deref(), exclude).await?;
+                let recorder = Recorder::configured(
+                    store,
+                    &project,
+                    client.as_deref(),
+                    exclude,
+                    checkpoint::RecordingOptions {
+                        triggers: auto,
+                        interval_seconds,
+                        snapshot: auto_snapshot,
+                        keep: keep_auto,
+                        output_bytes,
+                    },
+                )
+                .await?;
                 out.show(&json!({"id":recorder.id,"status":"running"}))?;
                 recorder.run(interrupt()).await?;
                 return Ok(0);

@@ -1,10 +1,5 @@
 import { useState } from "react";
-import {
-  Plug,
-  ChevronRight,
-  Activity,
-  Check,
-} from "lucide-react";
+import { Plug, ChevronRight, Activity, Check } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import {
   AgentIcon,
@@ -28,6 +23,24 @@ import {
   type PageProps,
 } from "./ui";
 import { info, projectKey, projectName } from "./Projects";
+type Integration = {
+  bridge: string;
+  ready: boolean;
+  path?: string;
+  configured?: boolean;
+  can_create?: boolean;
+  problem?: string;
+  preview?: string;
+  activity?: {
+    connected: boolean;
+    last?: number;
+    hook?: number;
+    stream?: number;
+    mcp?: number;
+    error?: number;
+    interrupted: boolean;
+  };
+};
 type Profile = {
   adapter: string;
   launcher?: boolean;
@@ -61,24 +74,81 @@ export default function Agents({ home, root, session: s, record }: PageProps) {
   const c = q.data?.find((c) => c.adapter === selected) ?? q.data?.[0];
   const generic = c?.adapter === "generic",
     live = s?.status === "running";
+  const gatewayOnly = c?.adapter === "claude-desktop";
+  const params = {
+    root,
+    adapter: c?.adapter,
+    sid: s?.id ?? null,
+    install: false,
+  };
+  const health = useData<Integration>(
+    "integration",
+    params,
+    !!root && !!c,
+    live ? 3000 : false,
+  );
+  const h = health.data,
+    a = h?.activity;
+  const native = !!(a?.hook || a?.stream);
+  const mode = !a
+    ? "Checking activity"
+    : native
+      ? a?.mcp
+        ? "Native + MCP"
+        : "Native recording"
+      : a?.mcp
+        ? "MCP recording"
+        : a?.last
+          ? "Imported reports"
+          : "Filesystem only";
+  const connection = !live
+    ? "Historical"
+    : a?.connected
+      ? "Stream connected"
+      : a?.interrupted
+        ? "Stream interrupted"
+        : a?.hook
+          ? "Hook received · on demand"
+          : a?.mcp
+            ? "MCP activity observed"
+            : a?.stream
+              ? "Stream closed"
+              : "No live evidence";
   const code =
-    c && s
-      ? 'bbr --data-dir "' +
+    c && s && h
+      ? '& "' +
+        h.bridge +
+        '" --data-dir "' +
         home.directory +
         '" client ' +
-        (generic ? "import" : "hook") +
+        (generic ? "import " + s.id : "hook auto") +
         " " +
+        c.adapter
+      : "";
+  const stream =
+    c && s && h && ["codex", "claude", "generic"].includes(c.adapter)
+      ? (c.adapter === "codex"
+          ? 'codex exec --json "YOUR TASK"'
+          : c.adapter === "claude"
+            ? 'claude -p "YOUR TASK" --verbose --output-format stream-json'
+            : "YOUR_JSONL_COMMAND") +
+        ' | & "' +
+        h.bridge +
+        '" --data-dir "' +
+        home.directory +
+        '" client stream ' +
         s.id +
         " " +
         c.adapter
       : "";
-  const reports =
-      summary.data?.agents.filter((a) => a.source === c?.source) ?? [],
+  const reports = gatewayOnly
+      ? []
+      : (summary.data?.agents.filter((a) => a.source === c?.source) ?? []),
     last = reports[0];
   const activity = useData<{ rows: import("./ui").EventRow[] }>(
     "timeline",
     { sid: s?.id, search: "", category: c?.source, before: 0, limit: 6 },
-    !!s && !!c,
+    !!s && !!c && !gatewayOnly,
     live ? 5000 : false,
   );
   const found = configs.data?.filter((x) => x.client === c?.adapter) ?? [];
@@ -102,16 +172,55 @@ export default function Agents({ home, root, session: s, record }: PageProps) {
     if (!s || !c) return;
     work(true);
     try {
-      const fresh = await summary.refetch({ throwOnError: true }),
-        obs = fresh.data?.agents.filter((a) => a.source === c.source);
+      const [fresh, inventory] = await Promise.all([
+        health.refetch({ throwOnError: true }),
+        q.refetch({ throwOnError: true }),
+        configs.refetch({ throwOnError: true }),
+        ...(gatewayOnly ? [] : [activity.refetch({ throwOnError: true })]),
+      ]);
+      const state = fresh.data,
+        evidence = state?.activity;
+      const detected = inventory.data?.some(
+        (x) => x.adapter === c.adapter && x.launcher,
+      );
       show(
-        obs?.length
-          ? "Latest " +
-              clientName(c.adapter) +
-              " report · " +
-              date(obs[0].last_ms) +
-              ". A report does not establish a persistent connection."
-          : "No matching reports for this session. Check the hook adapter, recording ID and data directory.",
+        [
+          generic
+            ? "Built-in bridge"
+            : detected
+              ? "Launcher detected"
+              : "Launcher not detected",
+          gatewayOnly
+            ? "MCP gateway only"
+            : state?.problem ||
+              (generic
+                ? "JSONL input"
+                : state?.configured
+                  ? "Project hook matches"
+                  : "No matching managed hook"),
+          evidence?.last
+            ? "Last evidence " + date(evidence.last)
+            : "No reports yet. Run a harmless client action and check again.",
+          evidence?.connected
+            ? "Live stream lease verified"
+            : evidence?.hook
+              ? "Hook delivery verified"
+              : "No live stream lease",
+        ].join(" · "),
+      );
+    } catch (e) {
+      error(e);
+    } finally {
+      work(false);
+    }
+  }
+  async function install() {
+    work(true);
+    try {
+      await call("integration", { ...params, install: true });
+      await health.refetch();
+      show(
+        "Hook created. Review the client trust prompt, then run a harmless action and test the integration.",
       );
     } catch (e) {
       error(e);
@@ -145,13 +254,17 @@ export default function Agents({ home, root, session: s, record }: PageProps) {
             Promise.all([
               q.refetch(),
               configs.refetch(),
-              ...(s && c ? [summary.refetch(), activity.refetch()] : []),
+              ...(root && c ? [health.refetch()] : []),
+              ...(s && c && !gatewayOnly
+                ? [summary.refetch(), activity.refetch()]
+                : []),
             ])
           }
         />
       </Header>
       <Status query={q} />
       <Status query={configs} />
+      {root && c && <Status query={health} />}
       {c && (
         <div className="settings">
           <div className="tabs agentTabs">
@@ -189,7 +302,7 @@ export default function Agents({ home, root, session: s, record }: PageProps) {
               />
               <Button variant="primary" onClick={() => open(true)}>
                 <Plug />
-                Configure
+                Set up / repair
               </Button>
             </div>
             <div className="panel">
@@ -210,22 +323,46 @@ export default function Agents({ home, root, session: s, record }: PageProps) {
                 {c.path && <CopyButton icon value={c.path} />}
               </Row>
               <Row
-                label={generic ? "On-demand import" : "Connection unverified"}
+                label={s ? mode + " · " + connection : "No recording selected"}
                 hint={
-                  last
-                    ? "Last observed · " +
-                      date(last.last_ms) +
-                      " · " +
-                      reports.reduce((n, a) => n + a.observations, 0) +
-                      " reports"
-                    : "No reports observed for the selected session."
+                  a?.last && s
+                    ? "Session " +
+                      s.id.slice(0, 8) +
+                      " · Last event " +
+                      date(a.last)
+                    : "No reports observed for this client in the selected session."
                 }
               >
                 <Button disabled={!s || busy} onClick={test}>
                   <Activity />
-                  {busy ? "Checking…" : "Test connection evidence"}
+                  {busy ? "Checking…" : "Test integration"}
                 </Button>
               </Row>
+              <Row
+                label={
+                  gatewayOnly
+                    ? "Gateway only"
+                    : generic
+                      ? "JSONL bridge"
+                      : h?.configured
+                        ? "Project hook configured"
+                        : h?.path
+                          ? "No matching project hook"
+                          : "Manual configuration"
+                }
+                hint={
+                  h?.problem ??
+                  h?.path ??
+                  "Use the setup instructions for this client."
+                }
+              />
+              {(a?.error || a?.interrupted) && (
+                <p className="warn pad">
+                  {a.error
+                    ? "Last integration error " + date(a.error)
+                    : "Stream ended without closing. Restart the bridge."}
+                </p>
+              )}
               {!generic && (
                 <Row
                   label={
@@ -233,7 +370,7 @@ export default function Agents({ home, root, session: s, record }: PageProps) {
                       ? found.length + " MCP configuration entries"
                       : "No MCP entries detected"
                   }
-                  hint="Hook configuration is external and unverified."
+                  hint="Only calls routed through BBR can be recorded. Client names on MCP calls are self-reported."
                 >
                   <Button onClick={() => nav("/mcp")}>
                     Inspect MCP
@@ -297,7 +434,7 @@ export default function Agents({ home, root, session: s, record }: PageProps) {
                 </div>
               </div>
             </div>
-            {s && (
+            {s && !gatewayOnly && (
               <>
                 <div className="bar wrap">
                   <h2 className="grow">Recorded activity</h2>
@@ -366,22 +503,61 @@ export default function Agents({ home, root, session: s, record }: PageProps) {
           title={"Set up " + clientName(c.adapter)}
           close={() => !busy && open(false)}
         >
-          {live ? (
+          {gatewayOnly ? (
             <>
               <p>
-                {generic
-                  ? "Pipe JSONL to this command or choose a local file. Supported types include start, tool, command, error and end."
-                  : "Back up the client configuration. Use this command with a compatible project hook and the full path to bbr.exe. Check evidence after a harmless action. Remove the hook when done."}
+                Route tools through the MCP gateway. Claude Desktop conversation
+                and local file activity are unavailable through this adapter.
               </p>
-              <pre className="my-3">{code}</pre>
-              <div className="bar wrap">
-                <CopyButton value={code} label="Copy command" />
-                {["codex", "claude", "generic"].includes(c.adapter) && (
-                  <Button disabled={busy} onClick={append}>
-                    {busy ? "Reading…" : "Append JSONL…"}
-                  </Button>
-                )}
-              </div>
+              <Button onClick={() => nav("/mcp")}>Open MCP Gateway</Button>
+            </>
+          ) : live ? (
+            <>
+              {h?.preview ? (
+                <>
+                  <p>Project configuration · {h.path}</p>
+                  <p>
+                    Review before enabling. The hook routes events to the only
+                    running recording for this project. Trust the hook in your
+                    client and start a new conversation.
+                  </p>
+                  <pre className="my-3">{h.preview}</pre>
+                  <div className="bar wrap">
+                    <CopyButton value={h.preview} label="Copy configuration" />
+                    {h.can_create && (
+                      <Button disabled={busy} onClick={install}>
+                        Review and create hook…
+                      </Button>
+                    )}
+                  </div>
+                  {h.problem && <p className="warn">{h.problem}</p>}
+                </>
+              ) : (
+                <>
+                  <p>
+                    {generic
+                      ? "Pipe JSONL to this command or select a file."
+                      : "Use a compatible hook that supplies the workspace and event name. Review settings in your client."}
+                  </p>
+                  <pre className="my-3">{code}</pre>
+                  <CopyButton value={code} label="Copy command" />
+                </>
+              )}
+              {stream && (
+                <>
+                  <p className="mt-3">
+                    Live PowerShell stream · run from the project root. Choose
+                    one input route to avoid duplicate evidence.
+                  </p>
+                  <pre className="my-3">{stream}</pre>
+                  <div className="bar wrap">
+                    <CopyButton value={stream} label="Copy stream command" />
+                    <Button disabled={busy} onClick={append}>
+                      {busy ? "Reading…" : "Append JSONL…"}
+                    </Button>
+                  </div>
+                </>
+              )}
               {generic && (
                 <pre className="mt-3">
                   {'{"type":"tool","tool":"build","failed":false}'}

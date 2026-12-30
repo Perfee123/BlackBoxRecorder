@@ -4212,6 +4212,19 @@ button.compare:hover {
   color: #0ea5a0;
 }
 
+.agentMask {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  background-color: currentColor;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+}
+
 /* Analytics distribution & tables polish */
 .analyticsPanel {
   display: flex;

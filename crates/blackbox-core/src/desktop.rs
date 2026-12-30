@@ -61,6 +61,8 @@ pub async fn analytics(store: &Store, q: Filters) -> Result<Value> {
         .fetch_all(&mut *tx)
         .await?;
     let mut breakdown = json!({});
+    let mut agent_rows = Vec::<(String, i64)>::new();
+    let mut change_rows = Vec::<(String, i64)>::new();
     for (key, field, condition) in [
         (
             "frequent",
@@ -85,6 +87,11 @@ pub async fn analytics(store: &Store, q: Filters) -> Result<Value> {
             .bind(q.end)
             .fetch_all(&mut *tx)
             .await?;
+        if key == "agents" {
+            agent_rows = rows.clone();
+        } else if key == "changes" {
+            change_rows = rows.clone();
+        }
         breakdown[key] = json!(rows);
     }
     let activity = format!(
@@ -145,9 +152,35 @@ pub async fn analytics(store: &Store, q: Filters) -> Result<Value> {
         .fetch_all(&mut *tx)
         .await?;
     ensure!(rows.len() <= 4096, "Narrow the date or tool filter");
-    let tools=rows.iter().map(|(server,tool,calls,mean,errors,sent,received)|json!({"server":server,"tool":tool,"calls":calls,"mean_ms":mean,"errors":errors,"request_bytes":sent,"response_bytes":received,"estimated_traffic_tokens":(sent+received+3)/4})).collect::<Vec<_>>();
+    let total_mcp_calls: i64 = rows.iter().map(|r| r.2).sum();
+    let total_mcp_errors: i64 = rows.iter().map(|r| r.4).sum();
+    let insights = crate::present::compute_analytics_insights(
+        &series,
+        &hours,
+        &change_rows,
+        &types,
+        &agent_rows,
+        total_mcp_calls,
+        total_mcp_errors,
+    );
+    let tools = rows
+        .iter()
+        .map(|(server, tool, calls, mean, errors, sent, received)| {
+            json!({
+                "server": server,
+                "tool": tool,
+                "calls": calls,
+                "mean_ms": mean,
+                "errors": errors,
+                "error_rate_pct": crate::present::tool_error_rate_pct(*calls, *errors),
+                "request_bytes": sent,
+                "response_bytes": received,
+                "estimated_traffic_tokens": (sent + received + 3) / 4
+            })
+        })
+        .collect::<Vec<_>>();
     Ok(
-        json!({"comparison":comparison,"breakdown":breakdown,"sessions":sessions,"duration":duration,"series":series,"tools":tools}),
+        json!({"comparison":comparison,"breakdown":breakdown,"sessions":sessions,"duration":duration,"series":series,"tools":tools,"insights":insights}),
     )
 }
 
@@ -333,6 +366,30 @@ pub async fn sessions(store: &Store) -> Result<Vec<Value>> {
             })
         })
         .collect())
+}
+
+/// Check the live stream lease. An old open event is insufficient after a crash.
+pub async fn integration(store: &Store, sid: &str, adapter: &str) -> Result<Value> {
+    let source = format!("{adapter}_reported");
+    let running = store.session(sid).await?["status"] == "running";
+    let streams:Vec<String>=sqlx::query_scalar("SELECT correlation FROM events e WHERE session_id=? AND source=? AND kind='client.stream_opened' AND NOT EXISTS(SELECT 1 FROM events f WHERE f.correlation=e.correlation AND f.kind='client.stream_closed')").bind(sid).bind(&source).fetch_all(&store.db).await?;
+    let connected = running
+        && streams.iter().any(|id| {
+            store
+                .lock_file(id)
+                .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+        });
+    let (last,hook,stream,error):(Option<i64>,Option<i64>,Option<i64>,Option<i64>)=sqlx::query_as("SELECT max(at_ms),max(CASE WHEN json_extract(metadata,'$.native_hook') THEN at_ms END),max(CASE WHEN json_extract(metadata,'$.transport')='stream' THEN at_ms END),max(CASE WHEN kind='client.integration_error' OR (kind='client.stream_closed' AND json_extract(metadata,'$.status')='failed') THEN at_ms END) FROM events WHERE session_id=? AND source=? AND kind!='client.stream_opened'").bind(sid).bind(source).fetch_one(&store.db).await?;
+    let mcp: Option<i64> = sqlx::query_scalar(
+        "SELECT max(started_ms) FROM mcp_requests WHERE session_id=? AND lower(client)=?",
+    )
+    .bind(sid)
+    .bind(adapter)
+    .fetch_one(&store.db)
+    .await?;
+    Ok(
+        json!({"connected":connected,"last":last.max(mcp),"hook":hook,"stream":stream,"mcp":mcp,"error":error,"interrupted":running&&!connected&&!streams.is_empty()}),
+    )
 }
 
 pub async fn summary(store: &Store, sid: &str) -> Result<Value> {
@@ -590,7 +647,26 @@ pub async fn windowed_events_filtered(
     }
     let rows = page_q.fetch_all(&mut *tx).await?;
     tx.commit().await?;
-    let rows = rows.iter().map(|r|Ok(json!({"id":r.get::<i64,_>("id"),"version":r.get::<i64,_>("version"),"at_ms":r.get::<i64,_>("at_ms"),"session_id":sid,"kind":r.get::<String,_>("kind"),"source":r.get::<String,_>("source"),"request_id":r.get::<Option<String>,_>("correlation"),"metadata":crate::storage::event_metadata(r)?}))).collect::<Result<Vec<_>>>()?;
+    let rows = rows
+        .iter()
+        .map(|r| {
+            let kind = r.get::<String, _>("kind");
+            let source = r.get::<String, _>("source");
+            let metadata = crate::storage::event_metadata(r)?;
+            let display = crate::present::present_event(&kind, &source, &metadata);
+            Ok(json!({
+                "id": r.get::<i64, _>("id"),
+                "version": r.get::<i64, _>("version"),
+                "at_ms": r.get::<i64, _>("at_ms"),
+                "session_id": sid,
+                "kind": kind,
+                "source": source,
+                "request_id": r.get::<Option<String>, _>("correlation"),
+                "metadata": metadata,
+                "display": display,
+            }))
+        })
+        .collect::<Result<Vec<_>>>()?;
     Ok(EventPage {
         rows,
         total,

@@ -61,6 +61,7 @@ fn local(path: &Path) -> bool {
 }
 pub fn clients() -> Value {
     let mut items = blackbox_core::client::capabilities();
+    items.as_array_mut().unwrap().push(json!({"adapter":"claude-desktop","source":"mcp_gateway","cli":"Claude Code is separate","desktop":"MCP gateway","reported":["routed MCP requests","responses","errors"],"pre_action":"gateway only","gateway":"requires a configured route"}));
     let path = env::var_os("PATH").unwrap_or_default();
     for c in items.as_array_mut().unwrap() {
         let adapter = c["adapter"].as_str().unwrap();
@@ -93,13 +94,146 @@ pub fn clients() -> Value {
                 found = Some(p)
             }
         }
+        if adapter == "claude-desktop" {
+            found = env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .map(|p| p.join("AnthropicClaude/Claude.exe"))
+                .filter(|p| safe_file(p));
+        }
+        let codex = adapter == "codex";
         c["launcher"] = json!(found.is_some());
         if let Some(file) = found {
-            c["version"] = json!(version(&file));
+            let package = file
+                .parent()
+                .unwrap()
+                .join("node_modules/@openai/codex/package.json");
+            let npm = if codex && safe_file(&package) {
+                parse(&package).and_then(|m| m["version"].as_str().map(str::to_owned))
+            } else {
+                None
+            };
+            c["version"] = json!(version(&file).or(npm));
             c["path"] = json!(file);
         }
     }
     items
+}
+pub fn hook_config(root: &Path, store: &Path, adapter: &str) -> Result<Value> {
+    let exe = env::current_exe()?.with_file_name("bbr.exe");
+    let ready = safe_file(&exe);
+    let mut info = json!({"bridge":exe,"ready":ready});
+    let Some((dir, name)) = blackbox_core::client::hook_path(adapter) else {
+        return Ok(info);
+    };
+    let path = root.join(dir).join(name);
+    info["path"] = json!(path);
+    let quote = |p: &Path| -> Result<String> {
+        let s = p.to_str().ok_or_else(|| anyhow::anyhow!("Invalid path"))?;
+        ensure!(
+            local(p)
+                && s.chars()
+                    .all(|c| c.is_alphanumeric() || " ._:/\\-".contains(c)),
+            "Use manual configuration for paths with shell metacharacters"
+        );
+        Ok(if s.contains(' ') {
+            format!("\"{s}\"")
+        } else {
+            s.into()
+        })
+    };
+    let command = format!(
+        "{} --data-dir {} client hook auto {}",
+        quote(&exe)?,
+        quote(store)?,
+        adapter
+    );
+    let handler = json!({"type":"command","command":command,"timeout":15});
+    let mut hooks = json!({});
+    let events: &[&str] = match adapter {
+        "antigravity" => &[
+            "PreInvocation",
+            "PreToolUse",
+            "PostToolUse",
+            "PostInvocation",
+        ],
+        "claude" => &[
+            "SessionStart",
+            "PreToolUse",
+            "PostToolUse",
+            "PostToolUseFailure",
+            "Stop",
+            "SessionEnd",
+        ],
+        "codex" => &[
+            "SessionStart",
+            "PreToolUse",
+            "PostToolUse",
+            "Stop",
+            "SessionEnd",
+        ],
+        "cursor" => &[
+            "sessionStart",
+            "preToolUse",
+            "postToolUse",
+            "postToolUseFailure",
+            "stop",
+            "sessionEnd",
+        ],
+        "windsurf" => &[
+            "pre_run_command",
+            "post_run_command",
+            "pre_write_code",
+            "post_write_code",
+            "pre_mcp_tool_use",
+            "post_mcp_tool_use",
+            "post_cascade_response",
+        ],
+        _ => return Ok(info),
+    };
+    for event in events {
+        hooks[*event] = match adapter {
+            "antigravity" if event.ends_with("Invocation") => json!([handler]),
+            "antigravity" => json!([{"matcher":".*","hooks":[handler]}]),
+            "cursor" | "windsurf" => json!([{"command":command}]),
+            _ => json!([{"hooks":[handler]}]),
+        };
+    }
+    let preview = match adapter {
+        "antigravity" => json!({"blackbox-recorder":hooks}),
+        "cursor" => json!({"version":1,"hooks":hooks}),
+        _ => json!({"hooks":hooks}),
+    };
+    let exists = fs::symlink_metadata(&path).is_ok();
+    let parsed = if exists && safe_file(&path) {
+        parse(&path)
+    } else {
+        None
+    };
+    let configured = parsed.as_ref().is_some_and(|v| {
+        let group = if adapter == "antigravity" {
+            "blackbox-recorder"
+        } else {
+            "hooks"
+        };
+        events.iter().all(|k| {
+            v[group][*k]
+                .as_array()
+                .is_some_and(|a| a.contains(&hooks[*k][0]))
+        })
+    });
+    info["configured"] = json!(configured);
+    info["can_create"] = json!(!exists && ready);
+    info["preview"] = json!(serde_json::to_string_pretty(&preview)?);
+    if !ready {
+        info["problem"] = json!("The matching bbr.exe is missing beside BlackBox Recorder.")
+    } else if exists && !configured {
+        info["problem"] = json!(if parsed.is_none() {
+            "Config is unreadable or not plain JSON. Review it manually."
+        } else {
+            "Existing configuration differs. Merge the preview manually and check client trust."
+        });
+    }
+    Ok(info)
 }
 #[derive(serde::Serialize)]
 pub struct Found {
@@ -276,6 +410,10 @@ pub async fn scan(store: &Store, root: Option<PathBuf>) -> Result<Vec<Found>> {
     if let Some(home) = env::var_os("USERPROFILE").map(PathBuf::from) {
         for (client, file) in [
             ("claude", ".claude.json"),
+            (
+                "claude-desktop",
+                "AppData/Roaming/Claude/claude_desktop_config.json",
+            ),
             ("cursor", ".cursor/mcp.json"),
             ("copilot", ".copilot/mcp-config.json"),
             ("antigravity", ".gemini/config/mcp_config.json"),
@@ -312,6 +450,34 @@ pub async fn scan(store: &Store, root: Option<PathBuf>) -> Result<Vec<Found>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn antigravity_hook_layout_and_manual_merge() -> Result<()> {
+        let base = env::temp_dir().join(blackbox_core::store::id());
+        fs::create_dir(&base)?;
+        let base = blackbox_core::store::project_root(&base)?;
+        let info = hook_config(&base, &base, "antigravity")?;
+        let preview = info["preview"].as_str().unwrap();
+        let config: Value = serde_json::from_str(preview)?;
+        let group = &config["blackbox-recorder"];
+        assert_eq!(group["PreInvocation"][0]["type"], "command");
+        assert_eq!(group["PostToolUse"][0]["matcher"], ".*");
+        assert!(
+            group["PostToolUse"][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .ends_with("client hook auto antigravity")
+        );
+        blackbox_core::client::write_project_hook(&base, "antigravity", preview)?;
+        assert!(blackbox_core::client::write_project_hook(&base, "antigravity", "{}").is_err());
+        assert_eq!(
+            hook_config(&base, &base, "antigravity")?["configured"],
+            true
+        );
+        fs::remove_file(base.join(".agents/hooks.json"))?;
+        fs::remove_dir(base.join(".agents"))?;
+        fs::remove_dir(base)?;
+        Ok(())
+    }
     #[test]
     fn credentials_and_arguments_are_never_translated() {
         let base = Path::new("test");

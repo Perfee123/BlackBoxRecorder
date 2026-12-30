@@ -41,6 +41,8 @@ pub async fn verify(
     let (cwd, _, directory) = session::project(store, sid).await?;
     let id = store::id();
     let _lease = store.acquire_lease(&id)?;
+    let options = crate::checkpoint::RecordingOptions::load(store, sid).await?;
+    options.trigger(store, sid, "before_verify").await?;
     let started = store::now();
     let clock = Instant::now();
     // Record only a fingerprint of a short, non-credential build-mode allowlist.
@@ -61,7 +63,14 @@ pub async fn verify(
     ))?)
     .to_hex()
     .to_string();
-    let command = json!({"program":argv[0],"argument_count":argv.len()-1,"arguments":record_args.then(||&argv[1..]),
+    let safe_args = record_args.then(|| {
+        if crate::client::projection::preview(&argv[1..].join(" "), 8192) == "[redacted]" {
+            vec!["[redacted]".to_string()]
+        } else {
+            argv[1..].to_vec()
+        }
+    });
+    let command = json!({"program":argv[0],"argument_count":argv.len()-1,"arguments":safe_args,
         "context_hash":context_hash,"argv_hash":fingerprint(argv),"git_operation":crate::contract::git_operation(argv)});
     let mut tx = store.begin_active(sid).await?;
     crate::files::check_anchor(&cwd, &directory)?;
@@ -104,6 +113,11 @@ pub async fn verify(
         .stdout(pipe())
         .stderr(pipe())
         .spawn();
+    let limit = if options.output_bytes == 0 {
+        8192
+    } else {
+        options.output_bytes
+    };
     let (status, code, output) = match child {
         Err(e) => (
             "spawn_failed",
@@ -113,7 +127,9 @@ pub async fn verify(
         Ok(mut child) => {
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
-            let wait = async { tokio::try_join!(child.wait(), drain(stdout), drain(stderr)) };
+            let wait = async {
+                tokio::try_join!(child.wait(), drain(stdout, limit), drain(stderr, limit))
+            };
             tokio::select! {
                 _=tokio::signal::ctrl_c()=>{let _=child.kill().await;("cancelled",None,Value::Null)},
                 result=tokio::time::timeout(Duration::from_secs(seconds),wait)=>match result {
@@ -148,9 +164,12 @@ pub async fn verify(
     )
     .await?;
     tx.commit().await?;
+    if status == "passed" {
+        options.trigger(store, sid, "passed").await?;
+    }
     Ok(result)
 }
-async fn drain<R: AsyncRead + Unpin>(reader: Option<R>) -> std::io::Result<Value> {
+async fn drain<R: AsyncRead + Unpin>(reader: Option<R>, limit: usize) -> std::io::Result<Value> {
     let Some(mut reader) = reader else {
         return Ok(Value::Null);
     };
@@ -165,7 +184,9 @@ async fn drain<R: AsyncRead + Unpin>(reader: Option<R>) -> std::io::Result<Value
         total += n;
         prefix.extend_from_slice(&buf[..n.min(8192 - prefix.len())]);
     }
-    Ok(json!({"text":String::from_utf8_lossy(&prefix),"truncated":total>prefix.len()}))
+    Ok(
+        json!({"text":crate::client::projection::preview(&String::from_utf8_lossy(&prefix),limit),"truncated":total>limit}),
+    )
 }
 pub async fn results(store: &Store, sid: &str) -> Result<Vec<Value>> {
     use sqlx::Row;

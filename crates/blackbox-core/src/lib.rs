@@ -12,6 +12,7 @@ pub mod git;
 pub mod guardian;
 pub mod memory;
 pub mod mock;
+pub mod present;
 pub mod recovery;
 pub mod registry;
 pub mod session;

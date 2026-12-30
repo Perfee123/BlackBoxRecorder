@@ -73,8 +73,18 @@ type Rules = {
   required: string[][];
 };
 
+type FindingPresentation = {
+  title: string;
+  group_label: string;
+  severity_label: string;
+  severity_tone: "bad" | "amber" | "neutral";
+  why: string;
+  next: string;
+};
+
 type Finding = {
   finding?: { violation?: Finding };
+  presentation?: FindingPresentation;
   event?: number;
   evidence?: { event?: number; path?: string; command?: string; output?: string };
   events?: number[];
@@ -105,51 +115,21 @@ type Report = Record<string, Finding[]> & {
   status: string;
   newly_recorded: number;
   through_event: number;
+  proof_files?: { path: string; count: number }[];
 };
 
-function findingTitle(key: string) {
-  const names: Record<string, string> = {
-    "verification.finished": "Verification failed",
-    "mcp.tool.failed": "MCP tool failed",
-    error_after_change: "Error after a file change",
-    protected: "Protected path modified",
-    deletion: "File deletion detected",
-    restricted: "Restricted path modified",
-    outside_allowed: "Change outside allowed paths",
-  };
-  return (
-    names[key] ??
-    (key ? key[0].toUpperCase() + key.slice(1).replace(/[._]/g, " ") : "Finding")
-  );
-}
-
-function findingGuidance(group: string, key: string) {
-  if (key === "verification.finished")
-    return {
-      why: "A recorded verification check exited with a failure, timeout, or spawn error.",
-      next: "Inspect the command output below and compare file changes before re-running the check.",
-    };
-  if (key === "error_after_change")
-    return {
-      why: "A failure followed recent file modifications inside this session.",
-      next: "Compare the related edits and re-run the same verification command to confirm the cause.",
-    };
-  if (key === "protected" || key === "restricted")
-    return {
-      why: "A file listed under your development contract was changed.",
-      next: "Verify the change was intentional or restore from the latest content checkpoint.",
-    };
-  if (group === "possible_loops")
-    return {
-      why: "Repeated modifications or tool calls exceeded the configured loop threshold.",
-      next: "Review the timeline around this sequence to confirm progress wasn't stalled.",
-    };
-  if (group === "prior_violations")
-    return {
-      why: "A violation recorded under an earlier rule evaluation in this session.",
-      next: "Review the historical event evidence. Acknowledging does not erase the record.",
-    };
+function findingPresentation(
+  raw: Finding,
+  item: Finding,
+  group: string,
+): FindingPresentation {
+  if (raw.presentation) return raw.presentation;
+  const key = item.code ?? item.kind ?? group;
   return {
+    title: key ? key[0].toUpperCase() + key.slice(1).replace(/[._]/g, " ") : "Finding",
+    group_label: group.replaceAll("_", " "),
+    severity_label: item.severity ? item.severity[0].toUpperCase() + item.severity.slice(1) : group === "errors" ? "Error" : "Info",
+    severity_tone: item.severity === "error" || group === "errors" ? "bad" : item.severity === "high" || item.severity === "warning" || group === "violations" ? "amber" : "neutral",
     why: "Guardian recorded a notable policy or safety condition during this session.",
     next: "Inspect the supporting timeline event and related checkpoint snapshots.",
   };
@@ -159,12 +139,6 @@ function findingKey(sid: string, group: string, item: Finding, idx: number) {
   const ev =
     item.event ?? item.evidence?.event ?? item.failing_event ?? item.events?.[0] ?? idx;
   return `${sid}:${group}:${item.code ?? item.kind ?? "x"}:${ev}`;
-}
-
-function severityTone(sev: string | undefined, group: string): "bad" | "amber" | "neutral" {
-  if (sev === "error" || group === "errors") return "bad";
-  if (sev === "high" || sev === "warning" || group === "violations") return "amber";
-  return "neutral";
 }
 
 function groupLabel(group: string) {
@@ -203,6 +177,7 @@ export default function Guardian({ home, session }: PageProps) {
   const [updated, stamp] = useState<number>();
   const [detail, inspect] = useState<{
     group: string;
+    raw: Finding;
     item: Finding;
     fkey: string;
   }>();
@@ -221,7 +196,7 @@ export default function Guardian({ home, session }: PageProps) {
       const item = raw.finding?.violation ?? raw;
       const fkey = findingKey(sid, group, item, i);
       const state: FindingState = prefs.findingStates[fkey] ?? "active";
-      return { group, item, fkey, state };
+      return { group, raw, item, fkey, state };
     }),
   );
 
@@ -462,20 +437,19 @@ export default function Guardian({ home, session }: PageProps) {
                 icon={ShieldCheck}
               />
             ) : (
-              rows.slice(0, 200).map(({ group, item, fkey, state }) => {
-                const key = item.code ?? item.kind ?? group;
-                const sevTone = severityTone(item.severity, group);
+              rows.slice(0, 200).map(({ group, raw, item, fkey, state }) => {
+                const pres = findingPresentation(raw, item, group);
+                const sevTone = pres.severity_tone;
                 const ev =
                   item.event ??
                   item.evidence?.event ??
                   item.failing_event ??
                   item.events?.[0];
-                const guide = findingGuidance(group, key);
                 return (
                   <button
                     className="findingRow"
                     key={fkey}
-                    onClick={() => inspect({ group, item, fkey })}
+                    onClick={() => inspect({ group, raw, item, fkey })}
                   >
                     <ShieldAlert
                       className={
@@ -489,7 +463,7 @@ export default function Guardian({ home, session }: PageProps) {
                     />
                     <div className="grow min-w-0">
                       <div className="bar wrap" style={{ gap: 8 }}>
-                        <strong>{findingTitle(key)}</strong>
+                        <strong>{pres.title}</strong>
                         {state !== "active" && (
                           <StatusIndicator
                             tone="neutral"
@@ -502,10 +476,10 @@ export default function Guardian({ home, session }: PageProps) {
                         )}
                       </div>
                       <p style={{ marginTop: 2 }}>
-                        {item.explanation ?? guide.why}
+                        {item.explanation ?? pres.why}
                       </p>
                       <div className="findingMeta">
-                        <span>{groupLabel(group)}</span>
+                        <span>{pres.group_label}</span>
                         {item.evidence?.path && (
                           <code className="mono">{item.evidence.path}</code>
                         )}
@@ -519,13 +493,7 @@ export default function Guardian({ home, session }: PageProps) {
                     </div>
                     <StatusIndicator
                       tone={sevTone}
-                      label={
-                        item.severity
-                          ? item.severity[0].toUpperCase() + item.severity.slice(1)
-                          : group === "errors"
-                            ? "Error"
-                            : "Info"
-                      }
+                      label={pres.severity_label}
                       icon={sevTone !== "neutral"}
                     />
                   </button>
@@ -558,9 +526,8 @@ export default function Guardian({ home, session }: PageProps) {
           close={() => inspect(undefined)}
         >
           {(() => {
-            const key = detail.item.code ?? detail.item.kind ?? detail.group;
-            const guide = findingGuidance(detail.group, key);
-            const sevTone = severityTone(detail.item.severity, detail.group);
+            const pres = findingPresentation(detail.raw, detail.item, detail.group);
+            const sevTone = pres.severity_tone;
             const currentState: FindingState =
               prefs.findingStates[detail.fkey] ?? "active";
             const cmd = matchedVerif
@@ -589,16 +556,16 @@ export default function Guardian({ home, session }: PageProps) {
                   <div className="grow min-w-0">
                     <div className="bar wrap" style={{ gap: 8 }}>
                       <strong style={{ fontSize: 15 }}>
-                        {findingTitle(key)}
+                        {pres.title}
                       </strong>
                       <StatusIndicator
                         tone={sevTone}
-                        label={detail.item.severity ?? groupLabel(detail.group)}
+                        label={pres.severity_label}
                         icon
                       />
                     </div>
                     <p className="tabular-nums">
-                      {groupLabel(detail.group)}
+                      {pres.group_label}
                       {detailEventId != null ? ` · Event #${detailEventId}` : ""}
                       {detail.item.evidence?.path
                         ? ` · ${detail.item.evidence.path}`
@@ -611,13 +578,13 @@ export default function Guardian({ home, session }: PageProps) {
                   <div>
                     <small className="eyebrow">Explanation</small>
                     <p style={{ color: "var(--text)", fontSize: 13, marginTop: 3 }}>
-                      {detail.item.explanation ?? guide.why}
+                      {detail.item.explanation ?? pres.why}
                     </p>
                   </div>
                   <div>
                     <small className="eyebrow">Recommended next action</small>
                     <p style={{ color: "var(--text)", fontSize: 12.5, marginTop: 3 }}>
-                      {guide.next}
+                      {pres.next}
                     </p>
                   </div>
                 </div>
@@ -842,19 +809,10 @@ function Proof({
   const toggle = (k: string) =>
     setOpenMap((prev) => ({ ...prev, [k]: !prev[k] }));
 
-  // Deduplicate changed files with change counts
-  const fileCounts = useMemo(() => {
-    const rawFiles = (r.files ?? []) as unknown[];
-    const map = new Map<string, number>();
-    for (const f of rawFiles) {
-      const p =
-        typeof f === "string"
-          ? f
-          : String((f as { path?: string }).path ?? "");
-      if (p) map.set(p, (map.get(p) ?? 0) + 1);
-    }
-    return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
-  }, [r.files]);
+  const fileCounts: [string, number][] = (r.proof_files ?? []).map((f) => [
+    f.path,
+    f.count,
+  ]);
 
   const checkpoints = (r.checkpoints ?? []) as {
     id?: string;
@@ -992,24 +950,20 @@ function Proof({
           onToggle={() => toggle("findings")}
         >
           {violations.length || errors.length || signals.length ? (
-            [...violations, ...errors, ...signals].map((item, i) => (
+            [...violations, ...errors, ...signals].map((raw, i) => {
+              const item = raw.finding?.violation ?? raw;
+              const pres = findingPresentation(raw, item, "findings");
+              return (
               <div className="reportRow" key={i}>
-                <strong className="grow truncate">
-                  {findingTitle(item.code ?? item.kind ?? "finding")}
-                </strong>
+                <strong className="grow truncate">{pres.title}</strong>
                 <StatusIndicator
-                  tone={
-                    item.severity === "error"
-                      ? "bad"
-                      : item.severity === "high" || item.severity === "warning"
-                        ? "amber"
-                        : "neutral"
-                  }
-                  label={item.severity ?? "reported"}
-                  icon
+                  tone={pres.severity_tone}
+                  label={pres.severity_label}
+                  icon={pres.severity_tone !== "neutral"}
                 />
               </div>
-            ))
+              );
+            })
           ) : (
             <p className="pad muted">
               No findings or errors detected through event #{r.through_event}.

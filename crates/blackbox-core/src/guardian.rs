@@ -234,22 +234,15 @@ impl Analysis {
                 .push(json!({"event":id,"at_ms":e["at_ms"],"kind":kind,"detail":m}));
         }
         if reported {
-            if m["native_hook"] == true
+            if (m["native_hook"] == true || (m["transport"] == "stream" && kind == "client.file"))
                 && m["phase"] == "completed"
-                && m["status"] == "reported"
                 && matches!(
-                    m["tool"].as_str(),
-                    Some(
-                        "write_file"
-                            | "edit_file"
-                            | "write_code"
-                            | "delete_file"
-                            | "Write"
-                            | "Edit"
-                            | "MultiEdit"
-                            | "replace_file_content"
-                            | "multi_replace_file_content"
-                    )
+                    m["status"].as_str(),
+                    Some("reported" | "completed" | "passed")
+                )
+                && matches!(
+                    m["operation"].as_str(),
+                    Some("create" | "edit" | "delete" | "write" | "rename")
                 )
                 && let Some(key) = m["path_key"].as_str()
             {
@@ -269,8 +262,12 @@ impl Analysis {
                     format!("{source}/{}", m["command_hash"]),
                 );
             }
+            let mut public = m.clone();
+            if let Some(obj) = public.as_object_mut() {
+                obj.remove("payload");
+            }
             self.agent.push(
-                json!({"event":id,"source":source,"kind":kind,"at_ms":e["at_ms"],"metadata":m}),
+                json!({"event":id,"source":source,"kind":kind,"at_ms":e["at_ms"],"metadata":public}),
             );
             error |= failed;
             if failed

@@ -102,6 +102,18 @@ pub enum Session {
         /// Exclude matching path components (case insensitive, one '*' allowed).
         #[arg(long)]
         exclude: Vec<String>,
+        /// Checkpoint triggers: start,end,before_edit,changes,before_verify,passed
+        #[arg(long, value_delimiter = ',')]
+        auto: Vec<String>,
+        #[arg(long, default_value_t = 0)]
+        interval_seconds: u64,
+        #[arg(long)]
+        auto_snapshot: bool,
+        #[arg(long, default_value_t = 20)]
+        keep_auto: usize,
+        /// Opt into redacted command, argument and output capture (0..8192 bytes per field).
+        #[arg(long, default_value_t = 0)]
+        output_bytes: usize,
     },
     /// Ask the foreground recorder to flush its final observation and stop.
     Stop {
@@ -161,6 +173,8 @@ pub enum Client {
     Capabilities,
     /// Project a JSONL stream read from stdin. See capabilities for adapters.
     Import { session: String, agent: String },
+    /// Pipe a live JSONL client stream from the recorded project directory.
+    Stream { session: String, agent: String },
     /// Read a single native hook object from stdin and return an empty JSON object.
     Hook { session: String, agent: String },
     /// Import selected Codex exec --json output from standard input.

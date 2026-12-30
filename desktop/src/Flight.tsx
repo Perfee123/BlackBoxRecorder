@@ -77,40 +77,26 @@ export function attribution(source: string) {
 }
 
 function sourceDisplay(source: string) {
-  if (source.endsWith("_reported")) {
-    const adapter = source.replace(/_reported$/, "");
-    return clientName(adapter);
-  }
-  if (source === "filesystem") return "Filesystem";
-  if (source === "mcp_gateway") return "MCP gateway";
-  if (source === "verification") return "Verification";
-  if (source === "guardian") return "Guardian";
-  if (source === "recorder") return "Recorder";
-  return source.replaceAll("_", " ");
+  if (source.endsWith("_reported")) return clientName(source);
+  const map: Record<string, string> = {
+    filesystem: "Filesystem",
+    mcp_gateway: "MCP gateway",
+    verification: "Verification",
+    guardian: "Guardian",
+    git: "Git",
+    recorder: "BlackBox Recorder",
+    checkpoint: "BlackBox Recorder",
+    recovery: "BlackBox Recorder",
+  };
+  return map[source] ?? source.replaceAll("_", " ");
 }
 
-function sourceTooltip(source: string) {
-  if (source === "filesystem")
-    return "Observed on disk. Writer identity is unavailable — not attributed to the selected agent.";
-  if (source.endsWith("_reported"))
-    return "Reported by client integration. Writer identity is self-reported.";
-  if (source === "mcp_gateway")
-    return "Observed directly on the routed MCP transport.";
-  return attribution(source);
+function sourceLabel(e: EventRow) {
+  return e.display?.source_label ?? sourceDisplay(e.source);
 }
 
-function eventTitle(kind: string) {
-  const words =
-    (
-      {
-        "session.started": "Recording started",
-        "session.ended": "Recording stopped",
-      } as Record<string, string>
-    )[kind] ?? kind.replace(/[._]/g, " ");
-  return (words.charAt(0).toUpperCase() + words.slice(1)).replace(
-    /^Mcp /,
-    "MCP ",
-  );
+function sourceTooltip(e: EventRow) {
+  return e.display?.source_detail ?? attribution(e.source);
 }
 
 type EventPage = { rows: EventRow[]; total: number; anchor: number };
@@ -168,6 +154,11 @@ const sourceOptions = [
   ["claude_reported", "Claude Code"],
   ["codex_reported", "Codex"],
   ["cursor_reported", "Cursor"],
+  ["antigravity_reported", "Google Antigravity"],
+  ["windsurf_reported", "Windsurf"],
+  ["copilot_reported", "GitHub Copilot"],
+  ["generic_reported", "Generic"],
+  ["git", "Git"],
 ] as const;
 
 export function subscribe(sid: string) {
@@ -190,55 +181,14 @@ export function subscribe(sid: string) {
   };
 }
 
-function eventResource(e: EventRow) {
-  const m = e.metadata ?? {};
-  if (typeof m.from === "string" && typeof m.path === "string")
-    return m.from + " → " + m.path;
-  if (typeof m.path === "string") return m.path;
-  if (typeof m.tool === "string")
-    return typeof m.server === "string" ? m.server + " / " + m.tool : m.tool;
-  if (typeof m.command === "string") return m.command;
-  if (typeof m.id === "string") return m.id.slice(0, 8);
-  return "";
+function titleFor(e: EventRow) {
+  return e.display?.title ?? e.kind.replace(/[._]/g, " ");
 }
-
-function eventResult(
-  e: EventRow,
-): { label: string; tone: "good" | "bad" | "amber" | "neutral" | "na"; icon: boolean } | null {
-  const m = e.metadata ?? {};
-  if (typeof m.status === "string") {
-    const s = m.status;
-    if (s === "passed" || s === "ok")
-      return { label: s === "passed" ? "Passed" : "OK", tone: "good", icon: true };
-    if (/fail|error|timeout|denied/.test(s)) {
-      const label = s.replaceAll("_", " ");
-      return { label: label[0].toUpperCase() + label.slice(1), tone: "bad", icon: true };
-    }
-    if (s === "stopped") return { label: "Stopped", tone: "neutral", icon: false };
-    return { label: s[0].toUpperCase() + s.slice(1), tone: "neutral", icon: false };
-  }
-  if (typeof m.severity === "string") {
-    const sev = m.severity;
-    if (sev === "error") return { label: "Error", tone: "bad", icon: true };
-    if (sev === "high" || sev === "warning")
-      return {
-        label: sev === "high" ? "High warning" : "Warning",
-        tone: "amber",
-        icon: true,
-      };
-    return { label: "Info", tone: "neutral", icon: false };
-  }
-  if (e.kind === "checkpoint.created")
-    return {
-      label: m.snapshot ? "Snapshot" : "Hashes only",
-      tone: m.snapshot ? "good" : "neutral",
-      icon: false,
-    };
-  if (e.kind === "session.started")
-    return { label: "Recorded", tone: "neutral", icon: false };
-  if (e.kind === "session.ended")
-    return { label: "Stopped", tone: "neutral", icon: false };
-  return null;
+function eventResource(e: EventRow) {
+  return e.display?.resource ?? "";
+}
+function eventResult(e: EventRow) {
+  return e.display?.result ?? null;
 }
 
 function toggleItem(list: string[], val: string) {
@@ -313,7 +263,7 @@ export default function Flight({ session }: PageProps) {
     !exporting &&
     s.status === "running";
 
-  const query = useData<EventPage>("timeline", args, !paused);
+  const query = useData<EventPage>("timeline", args, !paused, live ? 4000 : false);
   const events = query.data?.rows ?? noEvents;
   const ref = useRef<HTMLDivElement>(null);
   const rowHeight = flightDensity === "compact" ? 34 : 44;
@@ -885,7 +835,7 @@ export default function Flight({ session }: PageProps) {
                               <Icon />
                             </span>
                             <strong className="truncate" title={e.kind}>
-                              {eventTitle(e.kind)}
+                              {titleFor(e)}
                               {m.inferred === true ? " · inferred" : ""}
                             </strong>
                           </span>
@@ -898,15 +848,17 @@ export default function Flight({ session }: PageProps) {
                         {flightColumns.source && (
                           <span
                             className="evSource"
-                            title={sourceTooltip(e.source)}
+                            title={sourceTooltip(e)}
                           >
                             {isAgent ? (
                               <AgentIcon client={e.source} />
                             ) : e.source === "filesystem" ? (
                               <HardDrive style={{ width: 13, height: 13, flexShrink: 0 }} />
-                            ) : null}
+                            ) : e.source === "git" ? <GitBranch size={14} /> :
+                              e.source==="mcp_gateway" ? <Workflow size={14} /> :
+                              <AudioLines size={14} />}
                             <span className="truncate">
-                              {sourceDisplay(e.source)}
+                              {sourceLabel(e)}
                             </span>
                           </span>
                         )}
@@ -965,7 +917,7 @@ export default function Flight({ session }: PageProps) {
 
       {picked && (
         <Modal
-          title={eventTitle(picked.kind) + " · #" + picked.id}
+          title={titleFor(picked) + " · #" + picked.id}
           close={() => pick(undefined)}
           wide
           expandable
@@ -1013,6 +965,9 @@ function eventIcon(e: EventRow) {
   return (
     (
       {
+        "client.command": Terminal,
+        "client.file": FileCode2,
+        "client.mcp": Workflow,
         "file.created": FilePlus2,
         "file.modified": FilePenLine,
         "file.deleted": FileMinus2,
@@ -1025,12 +980,49 @@ function eventIcon(e: EventRow) {
 }
 
 function tone(e: EventRow) {
-  if (/fail|error|deleted|violation/.test(e.kind + " " + e.metadata?.status))
-    return "negative";
-  if (e.kind === "file.created" || e.metadata?.status === "passed")
-    return "positive";
-  if (e.kind.startsWith("guardian.")) return "warning";
-  return "";
+  return e.display?.tone ?? "";
+}
+
+type Verification = { id:string; output?:Record<string,{text?:string;truncated?:boolean}> };
+function Operation({e,sid}:{e:EventRow;sid:string}) {
+  const m=e.metadata;
+  const checks=useData<Verification[]>("verifications",{sid},e.kind==="verification.finished");
+  const check=checks.data?.find(v=>v.id===e.request_id);
+  const command=m.command as {program?:string;arguments?:string[]} | undefined;
+  const payload=m.payload as Record<string,unknown> | undefined;
+  const usage=m.usage as Record<string,number> | undefined;
+  const fields:Record<string,unknown>={
+    Operation:m.operation ?? m.tool, Tool:m.operation ? m.tool : undefined, Phase:m.phase, Path:m.path,
+    Model:m.model, Transport:m.transport, Thread:m.thread_id, Server:m.server,
+    "Working directory":m.cwd,"Exit code":m.exit_code,
+    "Duration":m.duration_ms!=null ? String(m.duration_ms)+" ms" : undefined,
+    "Observed interval":m.observed_ms!=null ? String(m.observed_ms)+" ms between reports" : undefined,
+    "Steps completed":m.steps!=null ? String(m.completed)+" / "+String(m.steps) : undefined,
+    ...Object.fromEntries(Object.entries(usage??{}).map(([k,v])=>[k.replaceAll("_"," "),v])),
+  };
+  const text:Record<string,unknown>={
+    Command:payload?.command ?? (typeof m.command==="string" ? m.command : command?.program),
+    Arguments:payload?.arguments ?? command?.arguments?.join(" "),
+    Task:payload?.task, Error:payload?.error ?? m.error ?? m.message,
+    Stdout:payload?.stdout ?? check?.output?.stdout?.text, Stderr:payload?.stderr ?? check?.output?.stderr?.text,
+    "Combined output":payload?.aggregated_output, Output:payload?.output, Response:payload?.response,
+  };
+  return <section className="panel mb-3">
+    <div className="sectionHeader"><Terminal/>{titleFor(e)}</div>
+    <dl className="facts" style={{margin:0,padding:"0 12px"}}>
+      {Object.entries(fields).map(([key,value])=>value!=null &&
+        <div key={key}><dt>{key}</dt><dd>{String(value)}</dd></div>)}
+    </dl>
+    <div className="pad">
+      {Object.entries(text).map(([key,value])=>typeof value==="string" && value.length>0 &&
+        <div key={key}><small>{key}</small><pre className="mb-2" style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:260,overflow:"auto"}}>{value}</pre></div>)}
+      {m.redacted===true && <p>Potential secret withheld.</p>}
+      {(m.truncated===true || check?.output?.stdout?.truncated || check?.output?.stderr?.truncated) && <p>Output limited by capture settings.</p>}
+      {m.path_omitted===true && <p>Excluded or outside the project. Path and payload withheld.</p>}
+      {!!m.command_hash && !payload?.command && <p>Only the command fingerprint was recorded.</p>}
+      {m.verification===true && <p>Client-reported check. Independent verification runs separately.</p>}
+    </div>
+  </section>;
 }
 
 function EventDetail({
@@ -1067,7 +1059,7 @@ function EventDetail({
         </div>
         <div className="grow min-w-0">
           <div className="bar wrap" style={{ gap: 10 }}>
-            <strong style={{ fontSize: 15 }}>{eventTitle(e.kind)}</strong>
+            <strong style={{ fontSize: 15 }}>{titleFor(e)}</strong>
             {result && (
               <StatusIndicator
                 tone={result.tone}
@@ -1086,12 +1078,16 @@ function EventDetail({
       <div className="attributionCard">
         <div className="min-w-0">
           <div className="bar wrap" style={{ gap: 8 }}>
-            <strong>{sourceDisplay(e.source)}</strong>
-            <StatusIndicator tone="neutral" label={attribution(e.source)} />
+            {e.source.endsWith("_reported") && <AgentIcon client={e.source}/>}
+            <strong>{sourceLabel(e)}</strong>
+            <StatusIndicator
+              tone="neutral"
+              label={e.display?.attribution ?? attribution(e.source)}
+            />
           </div>
-          <p>{sourceTooltip(e.source)}</p>
+          <p>{sourceTooltip(e)}</p>
         </div>
-        {e.kind.startsWith("checkpoint.") && typeof m.id === "string" && (
+        {["checkpoint.created","checkpoint.reused"].includes(e.kind) && typeof m.id === "string" && (
           <Button
             className="sm"
             onClick={() => {
@@ -1142,34 +1138,13 @@ function EventDetail({
         </div>
       )}
 
-      {e.kind.startsWith("verification.") && (
-        <div className="panel mb-3">
-          <div className="sectionHeader">
-            <Terminal />
-            <span>Verification check</span>
-          </div>
-          <dl className="facts" style={{ margin: 0, borderTop: 0, padding: "0 12px" }}>
-            {typeof m.command === "string" && (
-              <div>
-                <dt>Command</dt>
-                <dd>{m.command}</dd>
-              </div>
-            )}
-            {m.exit_code != null && (
-              <div>
-                <dt>Exit code</dt>
-                <dd>{String(m.exit_code)}</dd>
-              </div>
-            )}
-            {typeof m.duration_ms === "number" && (
-              <div>
-                <dt>Duration</dt>
-                <dd className="tabular-nums">{m.duration_ms} ms</dd>
-              </div>
-            )}
-          </dl>
-        </div>
-      )}
+      {(e.kind.startsWith("client.") || e.kind.startsWith("verification.")) && <Operation e={e} sid={sid}/>}
+      {e.kind.startsWith("checkpoint.") && <div className="panel pad mb-3">
+        {typeof m.trigger==="string" && <strong>{m.trigger.replaceAll("_"," ")} · </strong>}
+        {e.kind==="checkpoint.expired" ? "Removed by automatic retention" :
+         e.kind==="checkpoint.failed" ? String(m.error) : m.snapshot ? "Content snapshot" : "Hashes only · cannot restore"}
+        {typeof m.files==="number" && <p>{m.files} files · {String(m.unavailable)} unavailable</p>}
+      </div>}
 
       {e.kind.startsWith("mcp.") && (
         <div className="panel mb-3">
@@ -1206,7 +1181,7 @@ function EventDetail({
         </div>
       )}
 
-      {e.kind.startsWith("file.") && (before || after) && (
+      {e.kind.startsWith("file.") && (
         <div className="panel mb-3">
           <div className="sectionHeader">
             <FileCode2 />
@@ -1225,6 +1200,8 @@ function EventDetail({
                 <dd>{m.path}</dd>
               </div>
             )}
+            {typeof m.write_notifications==="number" && <div><dt>Write notifications</dt><dd>{m.write_notifications} in this batch</dd></div>}
+            {m.evidence==="notification_only" && <div><dt>Evidence</dt><dd>Observed via a watcher notification. Intermediate contents may be unavailable.</dd></div>}
             {(before?.size != null || after?.size != null) && (
               <div>
                 <dt>Size</dt>
@@ -1290,7 +1267,8 @@ function Related({
   collapseDiff?: boolean;
 }) {
   const path = typeof e.metadata?.path === "string" ? e.metadata.path : "";
-  const search = e.request_id || path;
+  const hash=typeof e.metadata.command_hash==="string" ? e.metadata.command_hash : "";
+  const search = hash || path || e.request_id || "";
   const related = useData<EventPage>(
     "timeline",
     { sid, search, before: 0, category: "", limit: 8 },
@@ -1318,9 +1296,8 @@ function Related({
   const list = related.data?.rows.filter(
     (x) =>
       x.id !== e.id &&
-      (e.request_id
-        ? x.request_id === e.request_id
-        : x.metadata?.path === path),
+      (hash ? x.source===e.source && x.metadata.command_hash===hash && x.metadata.thread_id===e.metadata.thread_id :
+       path ? x.metadata?.path===path : x.request_id===e.request_id),
   );
 
   const diffBlock = first ? (
@@ -1401,13 +1378,14 @@ function Related({
           <div className="sectionHeader">
             <AudioLines />
             <span>
-              Related events by {e.request_id ? "request ID" : "path"}
+              {hash ? "Same command · attempts and outcomes" : path ? "Same path · writer unconfirmed" : "Same request"}
             </span>
           </div>
           {list.slice(0, 6).map((x) => (
             <button key={x.id} className="row" onClick={() => inspect(x)}>
               <code className="muted">#{x.id}</code>
-              <span className="grow text-left">{eventTitle(x.kind)}</span>
+              <span className="grow text-left">{titleFor(x)} · {sourceLabel(x)} {eventResult(x)?.label}
+                {x.id>e.id && hash && x.metadata.status==="passed" ? " · later success" : ""}</span>
               <small className="tabular-nums">{date(x.at_ms)}</small>
             </button>
           ))}

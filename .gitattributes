@@ -1,0 +1,6 @@
+# Exclude genuinely generated, lockfile, and documentation binary assets from GitHub language statistics.
+Cargo.lock linguist-generated=true
+desktop/package-lock.json linguist-generated=true
+desktop/src-tauri/gen/** linguist-generated=true
+desktop/dist/** linguist-generated=true
+docs/images/** linguist-documentation=true

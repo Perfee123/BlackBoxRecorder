@@ -274,6 +274,13 @@ pub enum Request {
         parents: bool,
     },
     Clients {},
+    Integration {
+        root: PathBuf,
+        adapter: String,
+        sid: Option<String>,
+        install: bool,
+    },
+    Exclusions {},
     ScanConfigs {
         root: Option<PathBuf>,
     },
@@ -302,6 +309,8 @@ pub enum Request {
         root: PathBuf,
         client: String,
         exclude: Vec<String>,
+        #[serde(default)]
+        recording: checkpoint::RecordingOptions,
     },
     Stop {
         sid: String,
@@ -545,7 +554,10 @@ async fn handle(app: AppHandle, w: &Workspace, r: Request) -> Result<Value> {
         ProjectStats { root } => desktop::project_stats(db, &root).await,
         DeleteProject { root, confirm } => desktop::delete_project(db, &root, confirm).await,
         OpenFolder { path } => {
-            ensure!(path.is_absolute() && path.exists(), "Directory does not exist");
+            ensure!(
+                path.is_absolute() && path.exists(),
+                "Directory does not exist"
+            );
             #[cfg(windows)]
             std::process::Command::new("explorer.exe")
                 .arg(&path)
@@ -758,7 +770,8 @@ async fn handle(app: AppHandle, w: &Workspace, r: Request) -> Result<Value> {
                 "Contract exceeds 64 KiB"
             );
             rules.validate()?;
-            blackbox_core::guardian::report(db, &sid, &rules, persist).await
+            let report = blackbox_core::guardian::report(db, &sid, &rules, persist).await?;
+            Ok(blackbox_core::present::enrich_guardian_report(report))
         }
         Bind { sid, rules } => blackbox_core::contract::bind(db, &sid, *rules).await,
         Recovery { sid } => blackbox_core::recovery::list_points(db, &sid, true).await,
@@ -778,6 +791,40 @@ async fn handle(app: AppHandle, w: &Workspace, r: Request) -> Result<Value> {
             parents,
         } => blackbox_core::recovery::apply_batch(db, &items, &token, confirm, parents).await,
         Clients {} => Ok(crate::discovery::clients()),
+        Exclusions {} => Ok(json!(blackbox_core::files::DEFAULT_EXCLUDES)),
+        Integration {
+            root,
+            adapter,
+            sid,
+            install,
+        } => {
+            ensure!(
+                desktop::projects(db)
+                    .await?
+                    .contains(&root.to_string_lossy().into_owned()),
+                "Select a registered project"
+            );
+            let mut info = crate::discovery::hook_config(&root, &db.dir, &adapter)?;
+            if let Some(sid) = sid {
+                ensure!(
+                    db.session(&sid).await?["root"] == json!(root),
+                    "Session belongs to another project"
+                );
+                info["activity"] = desktop::integration(db, &sid, &adapter).await?;
+            }
+            if install {
+                ensure!(
+                    info["can_create"] == true,
+                    "Existing settings are never overwritten. Merge the preview manually."
+                );
+                let path = info["path"].as_str().context("Unknown setup")?;
+                let preview = info["preview"].as_str().context("Missing preview")?;
+                ensure!(app.dialog().message(format!("Create {path}?\nThis project hook runs BBR when the client sends events, including in future sessions.\n{preview}")).buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel).blocking_show(),"Setup cancelled");
+                blackbox_core::client::write_project_hook(&root, &adapter, preview)?;
+                info = crate::discovery::hook_config(&root, &db.dir, &adapter)?;
+            }
+            Ok(info)
+        }
         ScanConfigs { root } => {
             let configs = crate::discovery::scan(db, root).await?;
             Ok(json!(configs))
@@ -870,6 +917,7 @@ async fn handle(app: AppHandle, w: &Workspace, r: Request) -> Result<Value> {
             root,
             client,
             exclude,
+            recording,
         } => {
             let mut slot = w.owned.try_lock().context("Recorder is busy")?;
             ensure!(
@@ -887,7 +935,8 @@ async fn handle(app: AppHandle, w: &Workspace, r: Request) -> Result<Value> {
                     && blackbox_core::store::project_root(&root)? == root,
                 "Select a project folder first"
             );
-            let recorder = Recorder::start(db.clone(), &root, Some(&client), exclude).await?;
+            let recorder =
+                Recorder::configured(db.clone(), &root, Some(&client), exclude, recording).await?;
             let id = recorder.id.clone();
             let stop = CancellationToken::new();
             *slot = Some((id.clone(), stop.clone()));
