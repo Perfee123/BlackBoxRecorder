@@ -2,7 +2,7 @@
 
 # Security and Recovery
 
-If you discover a security issue, please use GitHub's private vulnerability reporting feature for [BlackBox Recorder](https://github.com/Perfee123/BlackBoxRecorder/security) when enabled, or ask the maintainer for a private contact channel without posting sensitive details publicly. Never attach real recordings, keys, private paths, credentials, or client transcripts.
+If you discover a security issue, please report it through GitHub's [private vulnerability reporting](https://github.com/Perfee123/BlackBoxRecorder/security/advisories/new) on this repository. Never open a public issue with vulnerability details, and never attach real recordings, keys, private paths, credentials, or client transcripts.
 
 ## Data Protection
 

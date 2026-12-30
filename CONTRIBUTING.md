@@ -84,7 +84,7 @@ The locked ring release declares Apache-2.0 AND ISC, untrusted declares ISC, jif
 
 For bugs include the OS, Rust and client versions, transport, minimal reproduction, expected and observed results, and sanitized errors. For integration requests link the vendor's public documentation and identify the exact CLI or desktop surface.
 
-**Security reports** should go through GitHub's private vulnerability reporting option under Security if available. Otherwise request a private contact channel from the maintainer without disclosing the vulnerability publicly. Never attach a database, snapshot, token, real source tree or raw client transcript to a public issue.
+**Security reports** should be submitted through GitHub's [private vulnerability reporting](https://github.com/Perfee123/BlackBoxRecorder/security/advisories/new). Never attach a database, snapshot, token, real source tree or raw client transcript to a public issue.
 
 Keep each pull request focused. Include the motivation, changes, commands actually run, known limits and any storage or privacy implications. Update CLI help and documentation when behavior changes. Use short imperative commit subjects such as `guardian: distinguish stale verification results`. Preserve the MIT license and existing work.
 
