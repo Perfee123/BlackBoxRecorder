@@ -28,5 +28,5 @@ tokio-util.workspace = true
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version="0.61", features=["Win32_Storage_FileSystem"] }
+windows-sys = { version="0.61", features= ["Win32_Storage_FileSystem"] }
 

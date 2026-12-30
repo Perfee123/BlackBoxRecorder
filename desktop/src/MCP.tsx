@@ -1,4 +1,10 @@
-import { Refresh, CopyButton, clientName } from "./ui";
+import {
+  AgentIcon,
+  Refresh,
+  CopyButton,
+  StatusIndicator,
+  clientName,
+} from "./ui";
 import type { Found } from "./Agents";
 import { Choice } from "./ui";
 import { lazy, Suspense, useState } from "react";
@@ -81,6 +87,11 @@ export default function MCP({ session: s, home, root }: PageProps) {
   const [adding, register] = useState(false);
   const [inspect, view] = useState<Found>();
   const [section, setSection] = useState<"registered" | "discovered">("registered");
+  const [detailTab, setDetailTab] = useState<
+    "overview" | "tools" | "permissions" | "traffic" | "config"
+  >("overview");
+  const [clientFilter, setClientFilter] = useState("");
+  const [transportFilter, setTransportFilter] = useState("");
   const [search, setSearch] = useState("");
   const [confirmRemove, setConfirmRemove] = useState<string>("");
   const [configDetail, setConfigDetail] = useState<unknown>();
@@ -92,9 +103,17 @@ export default function MCP({ session: s, home, root }: PageProps) {
     d && !server && (scan.data?.length ?? 0) > 0 && section === "registered"
       ? "discovered"
       : section;
+  const foundClients = Array.from(
+    new Set((scan.data ?? []).map((x) => x.client)),
+  ).sort();
+  const foundTransports = Array.from(
+    new Set((scan.data ?? []).map((x) => x.transport)),
+  ).sort();
   const projectFound = (scan.data ?? []).filter(
     (x) =>
       x.scope.toLowerCase().includes("project") &&
+      (!clientFilter || x.client === clientFilter) &&
+      (!transportFilter || x.transport === transportFilter) &&
       (x.id + " " + x.client + " " + x.transport)
         .toLowerCase()
         .includes(search.toLowerCase()),
@@ -102,6 +121,8 @@ export default function MCP({ session: s, home, root }: PageProps) {
   const globalFound = (scan.data ?? []).filter(
     (x) =>
       !x.scope.toLowerCase().includes("project") &&
+      (!clientFilter || x.client === clientFilter) &&
+      (!transportFilter || x.transport === transportFilter) &&
       (x.id + " " + x.client + " " + x.transport)
         .toLowerCase()
         .includes(search.toLowerCase()),
@@ -169,18 +190,49 @@ export default function MCP({ session: s, home, root }: PageProps) {
       )}
       <Status query={q} />
       <Status query={scan} />
-      <input
-        type="search"
-        className="w-full mb-3"
-        aria-label="Search MCP servers"
-        placeholder={
-          activeSection === "discovered"
-            ? "Search discovered configurations by ID, client, or transport…"
-            : "Search registered servers…"
-        }
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-      />
+      <div className="bar wrap mb-3" style={{ gap: 8 }}>
+        <input
+          type="search"
+          className="grow"
+          style={{ minWidth: 220 }}
+          aria-label="Search MCP servers"
+          placeholder={
+            activeSection === "discovered"
+              ? "Search discovered configurations by ID, client, or transport…"
+              : "Search registered servers…"
+          }
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        {activeSection === "discovered" && foundClients.length > 1 && (
+          <Choice
+            aria-label="Filter by client"
+            value={clientFilter}
+            onChange={(e) => setClientFilter(e.target.value)}
+          >
+            <option value="">All clients</option>
+            {foundClients.map((c) => (
+              <option key={c} value={c}>
+                {clientName(c)}
+              </option>
+            ))}
+          </Choice>
+        )}
+        {activeSection === "discovered" && foundTransports.length > 1 && (
+          <Choice
+            aria-label="Filter by transport"
+            value={transportFilter}
+            onChange={(e) => setTransportFilter(e.target.value)}
+          >
+            <option value="">All transports</option>
+            {foundTransports.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </Choice>
+        )}
+      </div>
       {activeSection === "discovered" && (
         <div className="stack">
           {scan.data?.length === 0 && (
@@ -209,24 +261,33 @@ export default function MCP({ session: s, home, root }: PageProps) {
                     const registered = d?.servers.find((a) => a.id === x.id);
                     return (
                       <button key={i} className="row" onClick={() => view(x)}>
-                        <div className="grow min-w-0">
+                        <AgentIcon client={x.client} />
+                        <div className="grow min-w-0 text-left">
                           <strong className="block truncate">{x.id}</strong>
                           <p className="truncate">
                             {clientName(x.client)} · {x.scope} · {x.transport}
                           </p>
                         </div>
-                        <span
-                          className={
-                            "badge " + (registered ? "good" : "")
+                        <StatusIndicator
+                          tone={
+                            registered
+                              ? "good"
+                              : x.supported
+                                ? "neutral"
+                                : "na"
                           }
-                        >
-                          {registered
-                            ? "Registered"
-                            : x.supported
-                              ? "Available"
-                              : "Inspect only"}
-                        </span>
-                        <small>Inspect</small>
+                          label={
+                            registered
+                              ? "Registered"
+                              : x.supported
+                                ? "Ready to register"
+                                : "Inspect only"
+                          }
+                          icon={!!registered}
+                        />
+                        <Button className="sm" variant="ghost" asChild>
+                          <span>Inspect</span>
+                        </Button>
                       </button>
                     );
                   })}
@@ -441,148 +502,250 @@ export default function MCP({ session: s, home, root }: PageProps) {
               </div>
             </Modal>
           )}
-          <p>
-            {server.transport} · Last result{" "}
-            {health.last_status ?? "unobserved"} · {health.pending} pending
-            across sessions.{" "}
-            {s?.status !== "running" && "Start recording to connect."}
-          </p>
-          <Suspense fallback={<p>Loading relationships…</p>}>
-            <Topology
-              server={server.id}
-              clients={clients}
-              tools={names}
-              active={
-                live
-                  ? requests
-                      .filter((r) => r.status === "pending")
-                      .map((r) => r.tool)
-                  : []
-              }
-              listener={
-                d?.listener?.server === server.id && d.listener.sid === sid
-              }
-              transport={server.transport}
-              linked={
-                !!clients.length ||
-                !!stats.length ||
-                !!tools.length ||
-                (d?.listener?.server === server.id && d.listener.sid === sid)
-              }
-            />
-          </Suspense>
-          <p>
-            Up to six clients and tools · Dashed motion indicates pending calls
-            only.
-          </p>
-          <div className="signals mt-3">
-            {[
-              ["Tools", names.length],
-              ["Calls", stats.reduce((n, x) => n + x.calls, 0)],
-              ["Errors", stats.reduce((n, x) => n + x.errors, 0)],
+          <div className="segments mb-3 mt-3" role="tablist">
+            {(
               [
-                "Last latency",
-                requests[0]?.ms == null ? "—" : requests[0].ms + " ms",
-              ],
-            ].map(([k, v]) => (
-              <div key={k}>
-                <small>{k}</small>
-                <b>{v}</b>
-              </div>
+                ["overview", "Overview"],
+                ["tools", `Tools (${names.length})`],
+                ["permissions", "Permissions"],
+                ["traffic", `Traffic (${requests.length})`],
+                ["config", "Configuration"],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                role="tab"
+                aria-selected={detailTab === k}
+                aria-pressed={detailTab === k}
+                onClick={() => setDetailTab(k)}
+              >
+                {label}
+              </button>
             ))}
           </div>
-          <div className="panel my-4">
-            <Row
-              label="Routing limits"
-              hint={
-                server.timeout_ms +
-                " ms timeout · " +
-                health.concurrency +
-                " concurrent · " +
-                health.discovery_retries +
-                " discovery retries"
-              }
-            >
-              <Button onClick={() => show("limits")}>Edit limits</Button>
-            </Row>
-            <Row
-              label="Tool rules"
-              hint="Default allow unless restricted. Client names are self-reported. Reconnect after changing discovery permissions."
-            >
-              <Button onClick={() => show("permissions")}>Set rule</Button>
-            </Row>
-            {Object.entries(server.permissions).map(([tool, allowed]) => (
-              <Row
-                key={tool}
-                label={tool}
-                hint={allowed ? "Allowed" : "Denied"}
-              >
-                <Toggle
-                  label={"Allow " + tool}
-                  value={allowed}
-                  set={(enabled) =>
-                    act(
-                      "permission",
-                      { id: server.id, tool, enabled, client: null },
-                      "Permission updated",
-                    )
+
+          {detailTab === "overview" && (
+            <>
+              <p className="mb-3">
+                {server.transport} · Last result{" "}
+                {health.last_status ?? "unobserved"} · {health.pending} pending
+                across sessions.{" "}
+                {s?.status !== "running" && "Start recording to connect."}
+              </p>
+              <Suspense fallback={<p>Loading relationships…</p>}>
+                <Topology
+                  server={server.id}
+                  clients={clients}
+                  tools={names}
+                  active={
+                    live
+                      ? requests
+                          .filter((r) => r.status === "pending")
+                          .map((r) => r.tool)
+                      : []
+                  }
+                  listener={
+                    d?.listener?.server === server.id && d.listener.sid === sid
+                  }
+                  transport={server.transport}
+                  linked={
+                    !!clients.length ||
+                    !!stats.length ||
+                    !!tools.length ||
+                    (d?.listener?.server === server.id && d.listener.sid === sid)
                   }
                 />
-              </Row>
-            ))}
-          </div>
-          <div className="bar">
-            <h2 className="grow">
-              Request history · Latest 128 across servers
-            </h2>
-            <Button onClick={() => nav("/analytics")}>Traffic & latency</Button>
-          </div>
-          {requests.length === 0 && <p>No recent requests for this server.</p>}
-          {requests.map((r) => (
-            <div className="row" key={r.id}>
-              <div className="grow">
-                <strong className={/error|timeout/.test(r.status) ? "bad" : ""}>
-                  {r.tool} · {r.status}
-                </strong>
-                <p>
-                  {r.client ?? "Unidentified client"} · {date(r.at)} ·{" "}
-                  {r.ms ?? "—"} ms · {r.sent} B sent · {r.received ?? "—"} B
-                  received
-                </p>
+              </Suspense>
+              <div className="signals mt-3">
+                {[
+                  ["Tools", names.length],
+                  ["Calls", stats.reduce((n, x) => n + x.calls, 0)],
+                  ["Errors", stats.reduce((n, x) => n + x.errors, 0)],
+                  [
+                    "Last latency",
+                    requests[0]?.ms == null ? "—" : requests[0].ms + " ms",
+                  ],
+                ].map(([k, v]) => (
+                  <div key={k}>
+                    <small>{k}</small>
+                    <b className="tabular-nums">{v}</b>
+                  </div>
+                ))}
               </div>
-              <Button
-                onClick={() =>
-                  act("mock", { sid, id: r.id }, undefined, (v) => {
-                    preview(v);
-                    show(r.id);
-                  })
+            </>
+          )}
+
+          {detailTab === "tools" && (
+            <div className="panel">
+              {names.length ? (
+                names.map((t) => {
+                  const st = stats.find((x) => x.tool === t);
+                  const allowed = server.permissions[t] ?? true;
+                  return (
+                    <Row
+                      key={t}
+                      label={t}
+                      hint={
+                        st
+                          ? `${st.calls} calls · ${st.errors} errors`
+                          : "No calls recorded yet"
+                      }
+                    >
+                      <Toggle
+                        label={`Allow ${t}`}
+                        value={allowed}
+                        set={(enabled) =>
+                          act(
+                            "permission",
+                            { id: server.id, tool: t, enabled, client: null },
+                            "Permission updated",
+                          )
+                        }
+                      />
+                    </Row>
+                  );
+                })
+              ) : (
+                <p className="pad muted">
+                  No tools discovered yet. Start a recording and click Discover
+                  tools.
+                </p>
+              )}
+            </div>
+          )}
+
+          {detailTab === "permissions" && (
+            <div className="panel">
+              <Row
+                label="Routing limits"
+                hint={
+                  server.timeout_ms +
+                  " ms timeout · " +
+                  health.concurrency +
+                  " concurrent · " +
+                  health.discovery_retries +
+                  " discovery retries"
                 }
               >
-                Preview mock
-              </Button>
-            </div>
-          ))}
-          <details>
-            <summary>Observed connections and tool statistics</summary>
-            <>
-              {stats.map((t) => (
+                <Button className="sm" onClick={() => show("limits")}>
+                  Edit limits
+                </Button>
+              </Row>
+              <Row
+                label="Tool rules"
+                hint="Default allow unless restricted. Client names are self-reported."
+              >
+                <Button className="sm" onClick={() => show("permissions")}>
+                  Set rule
+                </Button>
+              </Row>
+              {Object.entries(server.permissions).map(([tool, allowed]) => (
                 <Row
-                  key={t.tool}
-                  label={t.tool}
-                  hint={t.calls + " calls · " + t.errors + " errors"}
-                />
-              ))}
-              {d?.health.observed_connections
-                .filter((x) => x.metadata.server === server.id)
-                .map((x, i) => (
-                  <Row
-                    key={i}
-                    label={x.last_observation}
-                    hint={date(x.at_ms)}
+                  key={tool}
+                  label={tool}
+                  hint={allowed ? "Allowed" : "Denied"}
+                >
+                  <Toggle
+                    label={"Allow " + tool}
+                    value={allowed}
+                    set={(enabled) =>
+                      act(
+                        "permission",
+                        { id: server.id, tool, enabled, client: null },
+                        "Permission updated",
+                      )
+                    }
                   />
-                ))}
+                </Row>
+              ))}
+            </div>
+          )}
+
+          {detailTab === "traffic" && (
+            <>
+              <div className="bar mb-3">
+                <h2 className="grow mb-0">Request history</h2>
+                <Button className="sm" onClick={() => nav("/analytics")}>
+                  Traffic &amp; latency
+                </Button>
+              </div>
+              <div className="panel">
+                {requests.length === 0 ? (
+                  <p className="pad muted">
+                    No recent requests for this server.
+                  </p>
+                ) : (
+                  requests.map((r) => (
+                    <div className="row wrap" key={r.id}>
+                      <div className="grow min-w-0">
+                        <strong className="mono" style={{ fontSize: 12 }}>
+                          {r.tool}
+                        </strong>
+                        <p className="tabular-nums">
+                          {r.client ?? "Unidentified client"} · {date(r.at)} ·{" "}
+                          {r.ms ?? "—"} ms · {r.sent} B sent ·{" "}
+                          {r.received ?? "—"} B received
+                        </p>
+                      </div>
+                      <StatusIndicator
+                        tone={
+                          /error|timeout/.test(r.status)
+                            ? "bad"
+                            : r.status === "pending"
+                              ? "amber"
+                              : "good"
+                        }
+                        label={
+                          r.status[0].toUpperCase() +
+                          r.status.slice(1).replaceAll("_", " ")
+                        }
+                        icon
+                      />
+                      <Button
+                        className="sm"
+                        onClick={() =>
+                          act("mock", { sid, id: r.id }, undefined, (v) => {
+                            preview(v);
+                            show(r.id);
+                          })
+                        }
+                      >
+                        Preview mock
+                      </Button>
+                    </div>
+                  ))
+                )}
+              </div>
             </>
-          </details>
+          )}
+
+          {detailTab === "config" && (
+            <div className="panel pad">
+              <div className="bar mb-2">
+                <strong className="grow">Server configuration</strong>
+                <Button
+                  className="sm"
+                  onClick={() =>
+                    act("serverDetail", { id: server.id }, undefined, (v) =>
+                      setConfigDetail(v),
+                    )
+                  }
+                >
+                  <Settings2 />
+                  Inspect full JSON
+                </Button>
+              </div>
+              <p className="mb-3">
+                Transport: <code className="mono">{server.transport}</code> ·
+                Timeout: <span className="tabular-nums">{server.timeout_ms} ms</span>{" "}
+                · Concurrency:{" "}
+                <span className="tabular-nums">{health.concurrency}</span>
+              </p>
+              <p className="infoNote">
+                Secret environment variable values are never stored or displayed.
+              </p>
+            </div>
+          )}
           {modal && (
             <Modal
               title={

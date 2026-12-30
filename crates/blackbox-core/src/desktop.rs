@@ -220,6 +220,29 @@ pub async fn project_stats(store: &Store, root: &str) -> Result<Value> {
     ).bind(pid).fetch_one(&store.db).await?;
     let memory_notes: i64 = sqlx::query_scalar("SELECT count(*) FROM project_memory WHERE project_id=?")
         .bind(pid).fetch_one(&store.db).await?;
+    let storage_bytes: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(length(data)),0) FROM blobs WHERE hash IN (
+            SELECT blob_hash FROM checkpoint_files WHERE blob_hash IS NOT NULL AND checkpoint_id IN (
+                SELECT id FROM checkpoints WHERE session_id IN (SELECT id FROM sessions WHERE project_id=?)
+            )
+            UNION
+            SELECT blob_hash FROM recovery_points WHERE blob_hash IS NOT NULL AND session_id IN (
+                SELECT id FROM sessions WHERE project_id=?
+            )
+        )",
+    )
+    .bind(pid)
+    .bind(pid)
+    .fetch_one(&store.db)
+    .await?;
+    let last_ms: Option<i64> = sqlx::query_scalar(
+        "SELECT max(coalesce(ended_ms, started_ms)) FROM sessions WHERE project_id=?",
+    )
+    .bind(pid)
+    .fetch_optional(&store.db)
+    .await?
+    .flatten();
+    let exists = std::path::Path::new(root).exists();
     Ok(json!({
         "sessions": sessions,
         "events": events,
@@ -227,6 +250,9 @@ pub async fn project_stats(store: &Store, root: &str) -> Result<Value> {
         "recovery_points": recovery_points,
         "memory_notes": memory_notes,
         "running": running,
+        "storage_bytes": storage_bytes,
+        "last_ms": last_ms,
+        "exists": exists,
     }))
 }
 pub async fn delete_project(store: &Store, root: &str, confirm: bool) -> Result<Value> {
@@ -276,8 +302,37 @@ pub async fn delete_project(store: &Store, root: &str, confirm: bool) -> Result<
     Ok(json!({"deleted": true, "sessions": sessions}))
 }
 pub async fn sessions(store: &Store) -> Result<Vec<Value>> {
-    let rows=sqlx::query("SELECT s.id,p.root,s.client,s.started_ms,s.ended_ms,s.status FROM sessions s JOIN projects p ON p.id=s.project_id ORDER BY started_ms DESC,s.id").fetch_all(&store.db).await?;
-    Ok(rows.iter().map(|r|json!({"id":r.get::<String,_>("id"),"root":r.get::<String,_>("root"),"client":r.get::<Option<String>,_>("client"),"started_ms":r.get::<i64,_>("started_ms"),"ended_ms":r.get::<Option<i64>,_>("ended_ms"),"status":r.get::<String,_>("status")})).collect())
+    let rows=sqlx::query("SELECT s.id,p.root,s.client,s.started_ms,s.ended_ms,s.status,s.git_baseline FROM sessions s JOIN projects p ON p.id=s.project_id ORDER BY started_ms DESC,s.id").fetch_all(&store.db).await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let root = r.get::<String, _>("root");
+            let baseline = r
+                .get::<String, _>("git_baseline")
+                .parse::<Value>()
+                .ok();
+            let branch = baseline
+                .as_ref()
+                .and_then(|v| v.get("branch"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let head = baseline
+                .as_ref()
+                .and_then(|v| v.get("head"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            json!({
+                "id": r.get::<String, _>("id"),
+                "root": root,
+                "client": r.get::<Option<String>, _>("client"),
+                "started_ms": r.get::<i64, _>("started_ms"),
+                "ended_ms": r.get::<Option<i64>, _>("ended_ms"),
+                "status": r.get::<String, _>("status"),
+                "branch": branch,
+                "head": head,
+            })
+        })
+        .collect())
 }
 
 pub async fn summary(store: &Store, sid: &str) -> Result<Value> {
@@ -347,6 +402,20 @@ pub async fn file_history(store: &Store, sid: &str, path: &str, at: i64) -> Resu
     let rows:Vec<(String,i64)>=sqlx::query_as("SELECT c.id,c.at_ms FROM checkpoints c JOIN checkpoint_files f ON f.checkpoint_id=c.id WHERE c.session_id=?1 AND f.path=?2 AND f.blob_hash IS NOT NULL ORDER BY abs(c.at_ms-?3) LIMIT 16").bind(sid).bind(path).bind(at).fetch_all(&store.db).await?;
     Ok(json!(rows))
 }
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+pub struct EventFilters {
+    pub categories: Vec<String>,
+    pub sources: Vec<String>,
+    pub statuses: Vec<String>,
+    pub severities: Vec<String>,
+    pub path: String,
+    pub failures_only: bool,
+    pub has_snapshot: bool,
+    pub offset: i64,
+    pub sort: String,
+}
+
 pub async fn windowed_events(
     store: &Store,
     sid: &str,
@@ -355,20 +424,127 @@ pub async fn windowed_events(
     category: &str,
     range: Option<(i64, i64)>,
 ) -> Result<EventPage> {
+    windowed_events_filtered(
+        store,
+        sid,
+        (before, limit, anchor),
+        search,
+        category,
+        range,
+        EventFilters::default(),
+    )
+    .await
+}
+
+pub async fn windowed_events_filtered(
+    store: &Store,
+    sid: &str,
+    (before, limit, anchor): (i64, i64, i64),
+    search: &str,
+    category: &str,
+    range: Option<(i64, i64)>,
+    filters: EventFilters,
+) -> Result<EventPage> {
     let (start, end) = range.unwrap_or((0, i64::MAX));
     ensure!(
         before >= 0
             && anchor >= 0
+            && filters.offset >= 0
             && (1..=200).contains(&limit)
             && search.len() <= 512
             && category.len() <= 80,
         "Invalid timeline filter"
     );
-    const FILTER: &str = "FROM events WHERE session_id=?1 AND id<=?2 AND at_ms BETWEEN ?5 AND ?6
-    AND (?3='' OR CASE WHEN substr(?3,1,1)='#' AND substr(?3,2)<>'' AND substr(?3,2) NOT GLOB '*[^0-9]*'
-      THEN id=CAST(substr(?3,2) AS INTEGER)
-      ELSE instr(lower(kind||' '||replace(kind,'.',' ')||' '||source||' '||id||' '||session_id||' '||metadata||' '||coalesce(correlation,'')),lower(?3))>0 END)
-    AND (?4='' OR source=?4 OR substr(kind,1,length(?4)+1)=?4||'.' OR (?4='agent' AND source GLOB '*_reported') OR (?4='failure' AND (kind LIKE '%error%' OR kind LIKE '%fail%' OR json_extract(metadata,'$.status') IN ('failed','timeout','protocol_error','transport_error','tool_error'))))";
+    let mut clauses = vec![
+        "session_id=?".to_string(),
+        "id<=?".to_string(),
+        "at_ms BETWEEN ? AND ?".to_string(),
+    ];
+    let mut binds: Vec<BindVal> = vec![
+        BindVal::Text(sid.to_owned()),
+        BindVal::Int(0), // placeholder for anchor
+        BindVal::Int(start),
+        BindVal::Int(end),
+    ];
+
+    if !search.is_empty() {
+        if let Some(rest) = search.strip_prefix('#')
+            && !rest.is_empty()
+            && rest.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(id_val) = rest.parse::<i64>()
+        {
+            clauses.push("id=?".into());
+            binds.push(BindVal::Int(id_val));
+        } else {
+            clauses.push("instr(lower(kind||' '||replace(kind,'.',' ')||' '||source||' '||id||' '||session_id||' '||metadata||' '||coalesce(correlation,'')),lower(?))>0".into());
+            binds.push(BindVal::Text(search.to_owned()));
+        }
+    }
+
+    if !category.is_empty() {
+        clauses.push("(source=? OR substr(kind,1,length(?)+1)=?||'.' OR (?='agent' AND source GLOB '*_reported') OR (?='failure' AND (kind LIKE '%error%' OR kind LIKE '%fail%' OR json_extract(metadata,'$.status') IN ('failed','timeout','timed_out','spawn_failed','protocol_error','transport_error','tool_error'))))".into());
+        binds.push(BindVal::Text(category.to_owned()));
+        binds.push(BindVal::Text(category.to_owned()));
+        binds.push(BindVal::Text(category.to_owned()));
+        binds.push(BindVal::Text(category.to_owned()));
+        binds.push(BindVal::Text(category.to_owned()));
+    }
+
+    if !filters.categories.is_empty() {
+        let mut sub: Vec<&'static str> = vec![];
+        for c in &filters.categories {
+            if c == "agent" {
+                sub.push("source GLOB '*_reported'");
+            } else if c == "failure" {
+                sub.push("(kind LIKE '%error%' OR kind LIKE '%fail%' OR json_extract(metadata,'$.status') IN ('failed','timeout','timed_out','spawn_failed','protocol_error','transport_error','tool_error'))");
+            } else {
+                sub.push("substr(kind,1,length(?)+1)=?||'.'");
+                binds.push(BindVal::Text(c.clone()));
+                binds.push(BindVal::Text(c.clone()));
+            }
+        }
+        clauses.push(format!("({})", sub.join(" OR ")));
+    }
+
+    if !filters.sources.is_empty() {
+        let qs = vec!["?"; filters.sources.len()].join(",");
+        clauses.push(format!("source IN ({qs})"));
+        for s in &filters.sources {
+            binds.push(BindVal::Text(s.clone()));
+        }
+    }
+
+    if !filters.statuses.is_empty() {
+        let qs = vec!["?"; filters.statuses.len()].join(",");
+        clauses.push(format!("json_extract(metadata,'$.status') IN ({qs})"));
+        for s in &filters.statuses {
+            binds.push(BindVal::Text(s.clone()));
+        }
+    }
+
+    if !filters.severities.is_empty() {
+        let qs = vec!["?"; filters.severities.len()].join(",");
+        clauses.push(format!("json_extract(metadata,'$.severity') IN ({qs})"));
+        for s in &filters.severities {
+            binds.push(BindVal::Text(s.clone()));
+        }
+    }
+
+    if !filters.path.trim().is_empty() {
+        clauses.push("instr(lower(coalesce(json_extract(metadata,'$.path'),'')||' '||coalesce(json_extract(metadata,'$.from'),'')),lower(?))>0".into());
+        binds.push(BindVal::Text(filters.path.trim().to_owned()));
+    }
+
+    if filters.failures_only {
+        clauses.push("(kind LIKE '%error%' OR kind LIKE '%fail%' OR kind='guardian.violation' OR json_extract(metadata,'$.status') IN ('failed','timeout','timed_out','spawn_failed','protocol_error','transport_error','tool_error','denied'))".into());
+    }
+
+    if filters.has_snapshot {
+        clauses.push("((kind='checkpoint.created' AND json_extract(metadata,'$.snapshot')=1) OR (json_type(metadata,'$.path')='text' AND EXISTS (SELECT 1 FROM checkpoint_files cf JOIN checkpoints cp ON cp.id=cf.checkpoint_id WHERE cp.session_id=? AND cf.path=json_extract(metadata,'$.path') AND cf.blob_hash IS NOT NULL)))".into());
+        binds.push(BindVal::Text(sid.to_owned()));
+    }
+
+    let where_sql = clauses.join(" AND ");
     let mut tx = store.db.begin().await?;
     let anchor = if anchor == 0 {
         sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events WHERE session_id=?")
@@ -378,28 +554,41 @@ pub async fn windowed_events(
     } else {
         anchor
     };
-    let count_sql = format!("SELECT count(*) {FILTER}");
-    let total = sqlx::query_scalar(&count_sql)
-        .bind(sid)
-        .bind(anchor)
-        .bind(search)
-        .bind(category)
-        .bind(start)
-        .bind(end)
-        .fetch_one(&mut *tx)
-        .await?;
-    let page_sql = format!("SELECT * {FILTER} AND id<?7 ORDER BY id DESC LIMIT ?8");
-    let rows = sqlx::query(&page_sql)
-        .bind(sid)
-        .bind(anchor)
-        .bind(search)
-        .bind(category)
-        .bind(start)
-        .bind(end)
-        .bind(if before == 0 { i64::MAX } else { before })
-        .bind(limit)
-        .fetch_all(&mut *tx)
-        .await?;
+    binds[1] = BindVal::Int(anchor);
+
+    let count_sql = format!("SELECT count(*) FROM events WHERE {where_sql}");
+    let mut count_q = sqlx::query_scalar(&count_sql);
+    for b in &binds {
+        count_q = match b {
+            BindVal::Text(s) => count_q.bind(s),
+            BindVal::Int(n) => count_q.bind(n),
+        };
+    }
+    let total: i64 = count_q.fetch_one(&mut *tx).await?;
+
+    let order = if filters.sort.eq_ignore_ascii_case("asc") {
+        "ASC"
+    } else {
+        "DESC"
+    };
+    let page_sql = if before > 0 {
+        format!("SELECT * FROM events WHERE {where_sql} AND id<? ORDER BY id {order} LIMIT ?")
+    } else {
+        format!("SELECT * FROM events WHERE {where_sql} ORDER BY id {order} LIMIT ? OFFSET ?")
+    };
+    let mut page_q = sqlx::query(&page_sql);
+    for b in &binds {
+        page_q = match b {
+            BindVal::Text(s) => page_q.bind(s),
+            BindVal::Int(n) => page_q.bind(n),
+        };
+    }
+    if before > 0 {
+        page_q = page_q.bind(before).bind(limit);
+    } else {
+        page_q = page_q.bind(limit).bind(filters.offset);
+    }
+    let rows = page_q.fetch_all(&mut *tx).await?;
     tx.commit().await?;
     let rows = rows.iter().map(|r|Ok(json!({"id":r.get::<i64,_>("id"),"version":r.get::<i64,_>("version"),"at_ms":r.get::<i64,_>("at_ms"),"session_id":sid,"kind":r.get::<String,_>("kind"),"source":r.get::<String,_>("source"),"request_id":r.get::<Option<String>,_>("correlation"),"metadata":crate::storage::event_metadata(r)?}))).collect::<Result<Vec<_>>>()?;
     Ok(EventPage {
@@ -407,6 +596,11 @@ pub async fn windowed_events(
         total,
         anchor,
     })
+}
+
+enum BindVal {
+    Text(String),
+    Int(i64),
 }
 pub async fn search(store: &Store, term: &str) -> Result<Value> {
     ensure!(

@@ -1,8 +1,7 @@
-import { Tip, Button, Refresh } from "./ui";
+import { useState } from "react";
+import { FileCode2, X } from "lucide-react";
 import { projectName } from "./Projects";
 import { sessionName } from "./Switchers";
-import { Choice } from "./ui";
-import { useState } from "react";
 import {
   ComposedChart,
   Area,
@@ -15,16 +14,16 @@ import {
   Tooltip,
 } from "recharts";
 import {
-  useReactTable,
-  getCoreRowModel,
-  flexRender,
-  createColumnHelper,
-} from "@tanstack/react-table";
-import {
+  AgentIcon,
+  Tip,
+  Button,
+  Refresh,
+  Choice,
   Header,
   Status,
   Empty,
   Virtual,
+  capitalize,
   date,
   duration,
   bytes,
@@ -50,75 +49,53 @@ type Report = {
   series: number[][];
   tools: Tool[];
 };
-const col = createColumnHelper<Tool>();
-const columns = [
-  col.accessor("server", { header: "Server" }),
-  col.accessor("tool", { header: "Tool" }),
-  col.accessor("calls", { header: "Calls" }),
-  col.accessor("mean_ms", {
-    header: "Mean",
-    cell: (i) =>
-      i.getValue() == null ? "—" : Math.round(i.getValue()!) + " ms",
-  }),
-  col.accessor("errors", {
-    header: "Errors",
-    cell: (i) =>
-      i.getValue() +
-      " · " +
-      ((100 * i.getValue()) / i.row.original.calls).toFixed(1) +
-      "%",
-  }),
-  col.accessor("request_bytes", {
-    header: "Sent",
-    cell: (i) => bytes(i.getValue()),
-  }),
-  col.accessor("response_bytes", {
-    header: "Received",
-    cell: (i) => bytes(i.getValue()),
-  }),
-];
 export function Tools({ data }: { data: Tool[] }) {
-  const table = useReactTable({
-    data,
-    columns,
-    getCoreRowModel: getCoreRowModel(),
-  });
   return (
-    <>
-      <div className="panel overflow-x-auto">
-        <div style={{ minWidth: 740 }}>
-          <div className="toolHead toolRow">
-            {table.getHeaderGroups()[0].headers.map((h) => (
-              <strong key={h.id}>{String(h.column.columnDef.header)}</strong>
-            ))}
-          </div>
-          {data.length ? (
-            <Virtual
-              height={Math.min(data.length * 40, 280)}
-              count={data.length}
-              item={(i) => (
-                <div className="toolRow">
-                  {table
-                    .getRowModel()
-                    .rows[i].getVisibleCells()
-                    .map((c) => (
-                      <span
-                        className="truncate"
-                        key={c.id}
-                        title={String(c.getValue())}
-                      >
-                        {flexRender(c.column.columnDef.cell, c.getContext())}
-                      </span>
-                    ))}
-                </div>
-              )}
-            />
-          ) : (
-            <p className="p-3">No routed calls match these filters.</p>
-          )}
+    <div className="panel overflow-x-auto">
+      <div style={{ minWidth: 680 }}>
+        <div className="toolHead">
+          <span>Server</span>
+          <span>Tool</span>
+          <span className="num">Calls</span>
+          <span className="num">Mean</span>
+          <span className="num">Errors</span>
+          <span className="num">Sent</span>
+          <span className="num">Received</span>
         </div>
+        {data.length ? (
+          <Virtual
+            height={Math.min(data.length * 40, 320)}
+            size={40}
+            count={data.length}
+            item={(i) => {
+              const t = data[i];
+              const pct = t.calls ? (100 * t.errors) / t.calls : 0;
+              return (
+                <div className="toolRow">
+                  <code className="mono truncate" title={t.server}>
+                    {t.server}
+                  </code>
+                  <code className="mono truncate" title={t.tool}>
+                    {t.tool}
+                  </code>
+                  <span className="num">{t.calls.toLocaleString()}</span>
+                  <span className="num muted">
+                    {t.mean_ms == null ? "—" : `${Math.round(t.mean_ms)} ms`}
+                  </span>
+                  <span className={"num " + (t.errors > 0 ? "bad" : "muted")}>
+                    {t.errors} · {pct.toFixed(1)}%
+                  </span>
+                  <span className="num muted">{bytes(t.request_bytes)}</span>
+                  <span className="num muted">{bytes(t.response_bytes)}</span>
+                </div>
+              );
+            }}
+          />
+        ) : (
+          <p className="pad muted">No routed calls match these filters.</p>
+        )}
       </div>
-    </>
+    </div>
   );
 }
 const day = 86400000;
@@ -174,7 +151,7 @@ export default function Analytics({ home, root: project, select }: PageProps) {
   const [bucket, drill] = useState<number>();
   const q = useData<Report>(
     "analytics",
-    { filters: { start, end, step, root, sid, client, server, tool } },
+    { filters: { start, end, step, root, sid, client, server: "", tool: "" } },
     end > start,
   );
   const d = q.data;
@@ -387,7 +364,7 @@ export default function Analytics({ home, root: project, select }: PageProps) {
                           )
                         }
                         tickLine={false}
-                        tick={{ fontSize: 11, fill: "var(--muted)" }}
+                        tick={{ fontSize: 11, fill: "var(--muted)", fontFamily: "var(--sans)" }}
                         axisLine={false}
                         minTickGap={24}
                       />
@@ -396,7 +373,7 @@ export default function Analytics({ home, root: project, select }: PageProps) {
                         width={38}
                         axisLine={false}
                         tickLine={false}
-                        tick={{ fontSize: 11, fill: "var(--muted)" }}
+                        tick={{ fontSize: 11, fill: "var(--muted)", fontFamily: "var(--sans)" }}
                       />
                       <Tooltip
                         labelFormatter={(x) =>
@@ -409,6 +386,18 @@ export default function Analytics({ home, root: project, select }: PageProps) {
                           background: "var(--surface)",
                           border: "1px solid var(--line)",
                           borderRadius: 7,
+                          fontFamily: "var(--sans)",
+                          fontSize: 12,
+                          color: "var(--text)",
+                        }}
+                        labelStyle={{
+                          color: "var(--muted)",
+                          fontSize: 11.5,
+                          marginBottom: 4,
+                        }}
+                        itemStyle={{
+                          color: "var(--text)",
+                          fontSize: 12,
                         }}
                       />
                       <Area
@@ -494,22 +483,36 @@ export default function Analytics({ home, root: project, select }: PageProps) {
                 ["agents", "Agent reports"],
               ].map(([key, title]) => (
                 <section key={key}>
-                  <h2>{title}</h2>
+                  <h2 style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 10 }}>
+                    {title}
+                  </h2>
                   <div className="panel">
                     {d.breakdown[key].length ? (
-                      d.breakdown[key].map(([k, v]) => (
+                      d.breakdown[key].slice(0, 5).map(([k, v]) => (
                         <button
                           className="row"
                           key={k}
                           disabled={!sid}
                           onClick={() => go(k)}
                         >
-                          <code className="grow truncate">{k}</code>
-                          <strong>{v}</strong>
+                          {key === "agents" ? (
+                            <>
+                              <AgentIcon client={k} />
+                              <span className="grow truncate text-left" style={{ fontWeight: 500 }}>
+                                {clientName(k)}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <FileCode2 style={{ width: 14, height: 14, color: "var(--muted)", flexShrink: 0 }} />
+                              <code className="grow truncate text-left">{k}</code>
+                            </>
+                          )}
+                          <strong className="tabular-nums">{v}</strong>
                         </button>
                       ))
                     ) : (
-                      <p className="pad">
+                      <p className="pad muted">
                         {key === "agents"
                           ? "No client reports observed."
                           : "No recorded modifications."}
@@ -519,15 +522,15 @@ export default function Analytics({ home, root: project, select }: PageProps) {
                 </section>
               ))}
             </div>
-            <h2 className="mt-5">Session comparison · Latest 50</h2>
+            <h2 className="sectionBlockTitle">Session comparison · Latest 50</h2>
             <div className="panel comparisons">
               <div className="compare tableHead">
                 <span>Session</span>
-                <span>Agent label</span>
-                <span>Events</span>
-                <span>Changes</span>
-                <span>Findings</span>
-                <span>Passed</span>
+                <span>Agent</span>
+                <span style={{ textAlign: "right" }}>Events</span>
+                <span style={{ textAlign: "right" }}>Changes</span>
+                <span style={{ textAlign: "right" }}>Findings</span>
+                <span style={{ textAlign: "right" }}>Passed</span>
               </div>
               {d.comparison.map(([id, n, files, warnings, passed]) => {
                 const s = home.sessions.find((s) => s.id === id);
@@ -546,45 +549,91 @@ export default function Analytics({ home, root: project, select }: PageProps) {
                       }
                       className="compare"
                     >
-                      <div>
+                      <div className="min-w-0">
                         <strong
                           className="block truncate"
                           title={sessionName(home, s)}
                         >
                           {sessionName(home, s)}
                         </strong>
-                        <p>
+                        <p className="tabular-nums">
                           {date(s.started_ms)} · {id.slice(0, 6)}
                         </p>
                       </div>
-                      <span>{clientName(s.client)}</span>
-                      <span>{n}</span>
-                      <span>{files}</span>
-                      <span>{warnings}</span>
-                      <span>{passed}</span>
+                      <span className="bar" style={{ gap: 6 }}>
+                        <AgentIcon client={s.client} />
+                        <span className="truncate">{clientName(s.client)}</span>
+                      </span>
+                      <span className="tabular-nums" style={{ textAlign: "right" }}>{n}</span>
+                      <span className="tabular-nums" style={{ textAlign: "right" }}>{files}</span>
+                      <span className="tabular-nums" style={{ textAlign: "right" }}>{warnings}</span>
+                      <span className="tabular-nums" style={{ textAlign: "right" }}>{passed}</span>
                     </button>
                   )
                 );
               })}
             </div>
-            <h2 className="mt-5">
-              MCP traffic · {d.tools.reduce((n, x) => n + x.calls, 0)} calls
-            </h2>
-            <div className="bar mb-3">
-              <input
-                type="search"
-                placeholder="Exact server ID"
-                value={server}
-                onChange={(e) => serverFilter(e.target.value)}
-              />
-              <input
-                type="search"
-                placeholder="Exact tool name"
-                value={tool}
-                onChange={(e) => toolFilter(e.target.value)}
-              />
-            </div>
-            <Tools data={d.tools} />
+            {(() => {
+              const servers = Array.from(new Set(d.tools.map((t) => t.server))).sort();
+              const q = tool.trim().toLowerCase();
+              const filteredTools = d.tools.filter(
+                (t) =>
+                  (!server || t.server === server) &&
+                  (!q ||
+                    t.tool.toLowerCase().includes(q) ||
+                    t.server.toLowerCase().includes(q)),
+              );
+              const totalCalls = filteredTools.reduce((n, x) => n + x.calls, 0);
+              return (
+                <>
+                  <h2 className="sectionBlockTitle">
+                    <span>MCP traffic</span>
+                    <small className="muted tabular-nums" style={{ fontWeight: 400 }}>
+                      · {totalCalls.toLocaleString()} {totalCalls === 1 ? "call" : "calls"}
+                    </small>
+                  </h2>
+                  <div className="bar wrap" style={{ gap: 8, marginBottom: 10 }}>
+                    <input
+                      type="search"
+                      className="grow"
+                      style={{ minWidth: 220 }}
+                      aria-label="Search MCP tools"
+                      placeholder="Search tools or servers…"
+                      value={tool}
+                      onChange={(e) => toolFilter(e.target.value)}
+                    />
+                    {servers.length > 0 && (
+                      <Choice
+                        aria-label="Filter by server"
+                        value={server}
+                        onChange={(e) => serverFilter(e.target.value)}
+                      >
+                        <option value="">All servers</option>
+                        {servers.map((sv) => (
+                          <option key={sv} value={sv}>
+                            {sv}
+                          </option>
+                        ))}
+                      </Choice>
+                    )}
+                    {(server || tool) && (
+                      <Button
+                        className="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          serverFilter("");
+                          toolFilter("");
+                        }}
+                      >
+                        <X />
+                        Clear
+                      </Button>
+                    )}
+                  </div>
+                  <Tools data={filteredTools} />
+                </>
+              );
+            })()}
           </>
         ))}
     </>
@@ -672,18 +721,43 @@ function Insights({
         ].map(([key, title]) => (
           <section className="analyticsPanel" key={key}>
             <h2>{title}</h2>
-            {!d.breakdown[key].length && <p>No file activity</p>}
-            {d.breakdown[key].map(([k, n]) => (
-              <div className="distribution" key={k}>
-                <span className="truncate">{k.replace("file.", "")}</span>
-                <span className="meter">
-                  <i
-                    style={{ width: (n / d.breakdown[key][0][1]) * 100 + "%" }}
-                  />
-                </span>
-                <b>{n}</b>
-              </div>
-            ))}
+            {!d.breakdown[key].length && <p className="muted">No file activity</p>}
+            {d.breakdown[key].map(([k, n]) => {
+              const label =
+                key === "changes"
+                  ? capitalize(k.replace("file.", ""))
+                  : k === "no extension"
+                    ? "No extension"
+                    : `.${k}`;
+              const color =
+                key === "changes"
+                  ? ({
+                      "file.created": "var(--positive)",
+                      "file.modified": "var(--muted)",
+                      "file.deleted": "var(--red)",
+                      "file.renamed": "var(--orange)",
+                    }[k] ?? "var(--muted)")
+                  : "var(--muted)";
+              return (
+                <div className="distribution" key={k}>
+                  <span
+                    className={"truncate" + (key === "types" ? " mono" : "")}
+                    style={{ fontWeight: key === "changes" ? 500 : 400 }}
+                  >
+                    {label}
+                  </span>
+                  <span className="meter">
+                    <i
+                      style={{
+                        width: (n / d.breakdown[key][0][1]) * 100 + "%",
+                        background: color,
+                      }}
+                    />
+                  </span>
+                  <b>{n}</b>
+                </div>
+              );
+            })}
           </section>
         ))}
       </div>

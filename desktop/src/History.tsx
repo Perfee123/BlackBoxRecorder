@@ -1,16 +1,15 @@
 import { sessionName } from "./Switchers";
 import { projectName } from "./Projects";
 import {
+  AgentIcon,
   Status,
+  StatusIndicator,
   useSummary,
   usePoints,
   type Home,
   Elapsed,
   CopyButton,
-} from "./ui";
-import { Choice } from "./ui";
-import { useState } from "react";
-import {
+  Choice,
   Button,
   Modal,
   Virtual,
@@ -23,6 +22,8 @@ import {
   usePrefs,
   type Session,
 } from "./ui";
+import { useState } from "react";
+import { GitBranch, Pin, Pencil, Check, X } from "lucide-react";
 
 function localDate(ms: number) {
   const d = new Date(ms);
@@ -66,8 +67,13 @@ export function CleanupButton({
   }
   return (
     <>
-      <Button type="button" disabled={busy} onClick={() => run(false)}>
-        {sid ? "Delete session…" : "Preview retention cleanup…"}
+      <Button
+        type="button"
+        variant={sid ? "danger" : "default"}
+        disabled={busy}
+        onClick={() => run(false)}
+      >
+        {sid ? "Delete session" : "Preview retention cleanup"}
       </Button>
       {plan && (
         <Modal
@@ -128,39 +134,62 @@ export default function History({
   const [search, find] = useState(""),
     [status, filter] = useState(""),
     [agent, choose] = useState(""),
+    [branchFilter, setBranchFilter] = useState(""),
     [day, setDay] = useState("");
   const [editing, edit] = useState<Session>(),
+    [renaming, setRenaming] = useState(false),
     [title, rename] = useState("");
-  const { sessionNames, set } = usePrefs();
+  const { sessionNames, sessionMeta, set } = usePrefs();
   const current = sessions.find((s) => s.id === editing?.id) ?? editing;
   const stats = useSummary(current),
     points = usePoints(current),
     d = stats.data;
-  const filtered = sessions.filter(
-    (s) =>
-      (!status || status === s.status) &&
-      (!agent || agent === (s.client ?? "generic")) &&
-      (!day || localDate(s.started_ms) === day) &&
-      [
-        s.id,
-        projectName(home, s.root),
-        s.root,
-        sessionName(home, s),
-        clientName(s.client),
-        date(s.started_ms),
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(search.toLowerCase()),
-  );
+
+  const branches = Array.from(
+    new Set(sessions.map((s) => s.branch).filter(Boolean) as string[]),
+  ).sort();
+
+  const filtered = sessions
+    .filter(
+      (s) =>
+        (!status || status === s.status) &&
+        (!agent || agent === (s.client ?? "generic")) &&
+        (!branchFilter ||
+          (branchFilter === "__none__"
+            ? !s.branch
+            : s.branch === branchFilter)) &&
+        (!day || localDate(s.started_ms) === day) &&
+        [
+          s.id,
+          projectName(home, s.root),
+          s.root,
+          s.branch ?? "",
+          sessionName(home, s),
+          clientName(s.client),
+          date(s.started_ms),
+          ...(sessionMeta[s.id]?.tags ?? []),
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(search.toLowerCase()),
+    )
+    .sort((a, b) => {
+      const pa = sessionMeta[a.id]?.pinned ? 1 : 0;
+      const pb = sessionMeta[b.id]?.pinned ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      return b.started_ms - a.started_ms;
+    });
+
   return (
-    <Modal wide title="Session history" close={close}>
-      <div className="bar flex-wrap">
+    <Modal wide title="Session history" close={close} expandable>
+      <div className="bar flex-wrap" style={{ gap: 8 }}>
         <input
           type="search"
+          className="grow"
+          style={{ minWidth: 180 }}
           aria-label="Find sessions"
           value={search}
-          placeholder="Find by name or ID"
+          placeholder="Find by name, branch, tag, or ID"
           onChange={(e) => find(e.target.value)}
         />
         <Choice
@@ -170,7 +199,9 @@ export default function History({
         >
           <option value="">All states</option>
           {["running", "stopping", "stopped", "interrupted"].map((x) => (
-            <option key={x}>{x}</option>
+            <option key={x} value={x}>
+              {x[0].toUpperCase() + x.slice(1)}
+            </option>
           ))}
         </Choice>
         <Choice
@@ -185,6 +216,21 @@ export default function History({
             </option>
           ))}
         </Choice>
+        {branches.length > 0 && (
+          <Choice
+            aria-label="Branch filter"
+            value={branchFilter}
+            onChange={(e) => setBranchFilter(e.target.value)}
+          >
+            <option value="">All branches</option>
+            {branches.map((b) => (
+              <option key={b} value={b}>
+                {b}
+              </option>
+            ))}
+            <option value="__none__">No branch recorded</option>
+          </Choice>
+        )}
         <input
           aria-label="Recording date"
           type="date"
@@ -193,7 +239,13 @@ export default function History({
         />
       </div>
       <div className="panel mt-4">
-        <div className="historyRow tableHead">
+        <div
+          className="historyRow tableHead"
+          style={{
+            gridTemplateColumns:
+              "minmax(180px, 1.4fr) minmax(110px, 0.9fr) 115px 78px 92px 64px",
+          }}
+        >
           <span>Project / session</span>
           <span>Agent</span>
           <span>Started</span>
@@ -202,86 +254,192 @@ export default function History({
           <span />
         </div>
         <Virtual
-          height={Math.min(390, Math.max(1, filtered.length * 56))}
+          height={Math.min(400, Math.max(56, filtered.length * 56))}
           size={56}
           count={filtered.length}
           item={(i) => {
             const s = filtered[i];
+            const meta = sessionMeta[s.id];
             return (
               <button
                 className="historyRow"
+                style={{
+                  gridTemplateColumns:
+                    "minmax(180px, 1.4fr) minmax(110px, 0.9fr) 115px 78px 92px 64px",
+                }}
                 data-active={editing?.id === s.id}
                 onClick={() => {
                   edit(s);
+                  setRenaming(false);
                   rename(sessionName(home, s));
                 }}
               >
-                <div title={s.root}>
-                  <strong>{projectName(home, s.root)}</strong>
-                  <p>{sessionName(home, s)}</p>
+                <div title={s.root} className="min-w-0">
+                  <div className="bar" style={{ gap: 6 }}>
+                    <strong className="truncate">{sessionName(home, s)}</strong>
+                    {meta?.pinned && (
+                      <Pin style={{ width: 11, height: 11, color: "var(--orange)" }} />
+                    )}
+                  </div>
+                  <div className="bar" style={{ gap: 6, marginTop: 2 }}>
+                    <small className="truncate muted">
+                      {projectName(home, s.root)}
+                    </small>
+                    {s.branch && (
+                      <span className="branchLabel">
+                        <GitBranch />
+                        <span className="truncate">{s.branch}</span>
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <span>{clientName(s.client)}</span>
-                <span>{date(s.started_ms)}</span>
-                <Elapsed session={s} />
-                <span className={s.status === "running" ? "good" : ""}>
-                  {s.status}
+                <span className="bar" style={{ gap: 6 }}>
+                  <AgentIcon client={s.client} />
+                  <span className="truncate">{clientName(s.client)}</span>
                 </span>
-                <span className="muted">Details</span>
+                <span className="tabular-nums">{date(s.started_ms)}</span>
+                <span className="tabular-nums">
+                  <Elapsed session={s} />
+                </span>
+                <span>
+                  <StatusIndicator
+                    tone={
+                      s.status === "running"
+                        ? "good"
+                        : s.status === "interrupted"
+                          ? "amber"
+                          : "neutral"
+                    }
+                    label={s.status[0].toUpperCase() + s.status.slice(1)}
+                  />
+                </span>
+                <span className="muted" style={{ textAlign: "right" }}>
+                  Details
+                </span>
               </button>
             );
           }}
         />
       </div>
-      <p className="mt-3">
+      <p className="mt-3 tabular-nums">
         {filtered.length} recordings · Select a row to inspect
       </p>
       {editing && current && (
         <Modal
-          title={sessionName(home, current)}
+          title="Session details"
           wide
-          close={() => edit(undefined)}
+          close={() => {
+            setRenaming(false);
+            edit(undefined);
+          }}
         >
-          <div className="bar wrap mb-2">
-            <strong>
+          <div className="bar wrap mb-2" style={{ gap: 8 }}>
+            {renaming ? (
+              <form
+                className="bar grow"
+                style={{ gap: 6, minWidth: 220 }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  set({
+                    sessionNames: {
+                      ...sessionNames,
+                      [current.id]: title.trim(),
+                    },
+                  });
+                  setRenaming(false);
+                }}
+              >
+                <input
+                  autoFocus
+                  className="grow"
+                  style={{ height: 30 }}
+                  aria-label="Session name"
+                  value={title}
+                  maxLength={96}
+                  onChange={(e) => rename(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.stopPropagation();
+                      rename(sessionName(home, current));
+                      setRenaming(false);
+                    }
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="icon"
+                  aria-label="Save session name"
+                  title="Save"
+                >
+                  <Check className="confirmed" />
+                </button>
+                <button
+                  type="button"
+                  className="icon"
+                  aria-label="Cancel rename"
+                  title="Cancel"
+                  onClick={() => {
+                    rename(sessionName(home, current));
+                    setRenaming(false);
+                  }}
+                >
+                  <X />
+                </button>
+              </form>
+            ) : (
+              <div className="bar min-w-0" style={{ gap: 6 }}>
+                <h2 className="mb-0 truncate" style={{ fontSize: 16 }}>
+                  {sessionName(home, current)}
+                </h2>
+                <button
+                  type="button"
+                  className="icon"
+                  aria-label="Rename session"
+                  title="Rename session"
+                  onClick={() => {
+                    rename(sessionName(home, current));
+                    setRenaming(true);
+                  }}
+                >
+                  <Pencil style={{ width: 14, height: 14 }} />
+                </button>
+              </div>
+            )}
+            <span className="grow" />
+            <StatusIndicator
+              tone={
+                current.status === "running"
+                  ? "good"
+                  : current.status === "interrupted"
+                    ? "amber"
+                    : "neutral"
+              }
+              label={current.status[0].toUpperCase() + current.status.slice(1)}
+            />
+          </div>
+          <div className="bar wrap mb-3" style={{ gap: 8 }}>
+            <strong style={{ fontSize: 12.5 }}>
               {projectName(home, current.root)} · {clientName(current.client)}
             </strong>
-            <span
-              className={
-                "badge " + (current.status === "running" ? "good" : current.status === "interrupted" ? "amber" : "")
-              }
-            >
-              {current.status}
-            </span>
+            {current.branch && (
+              <span className="branchLabel">
+                <GitBranch />
+                {current.branch}
+              </span>
+            )}
             <span className="grow" />
-            <Button
-              onClick={() => {
-                select(current, "/recovery");
-                close();
-              }}
-            >
-              Checkpoints ({points.data?.length ?? "…"})
-            </Button>
-            <Button
-              variant="primary"
-              onClick={() => {
-                select(current);
-                close();
-              }}
-            >
-              Open recording
-            </Button>
-          </div>
-          <div className="bar wrap mb-3">
-            <code className="muted">{current.id}</code>
-            <CopyButton icon value={current.id} label="Copy session ID" />
-            <small>
+            <small className="tabular-nums muted">
               {new Date(current.started_ms).toLocaleString()} →{" "}
               {current.ended_ms
                 ? new Date(current.ended_ms).toLocaleString()
                 : "Running"}
             </small>
           </div>
-          <Status query={stats} />
+          <div className="bar mb-3" style={{ gap: 6 }}>
+            <code className="muted" style={{ fontSize: 11.5 }}>{current.id}</code>
+            <CopyButton icon value={current.id} label="Copy session ID" />
+          </div>
+          <Status query={stats} skeletonRows={3} />
           <Status query={points} />
           {d && (
             <>
@@ -309,7 +467,7 @@ export default function History({
                       }}
                     >
                       <span>{label}</span>
-                      <b>{n}</b>
+                      <b className="tabular-nums">{n}</b>
                     </button>
                   ))}
                 </div>
@@ -331,7 +489,7 @@ export default function History({
                         }}
                       >
                         <code className="grow truncate">{path}</code>
-                        {n}
+                        <span className="tabular-nums">{n}</span>
                       </button>
                     ))
                   ) : (
@@ -354,9 +512,9 @@ export default function History({
                           }}
                         >
                           <span className="grow">
-                            {x.snapshot ? "Snapshot" : "Hashes only"}
+                            {x.snapshot ? "Content snapshot" : "Hashes only"}
                           </span>
-                          {date(x.at_ms)}
+                          <small className="tabular-nums">{date(x.at_ms)}</small>
                         </button>
                       ))
                   ) : (
@@ -364,47 +522,32 @@ export default function History({
                   )}
                 </section>
               </div>
-              {d.highlights?.slice(0, 3).map(([id, at, kind]) => (
-                <button
-                  className="row"
-                  key={id}
-                  onClick={() => {
-                    select(current, "/flight?search=%23" + id);
-                    close();
-                  }}
-                >
-                  <span className="grow capitalize">
-                    {kind.replace(/[._]/g, " ")}
-                  </span>
-                  <small>{date(at)}</small>
-                </button>
-              ))}
             </>
           )}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              set({
-                sessionNames: { ...sessionNames, [editing.id]: title.trim() },
-              });
-              edit(undefined);
-            }}
-          >
-            <label>
-              Session name on this device
-              <input
-                value={title}
-                maxLength={96}
-                onChange={(e) => rename(e.target.value)}
-              />
-            </label>
-            <div className="actions">
-              {["stopped", "interrupted"].includes(editing.status) && (
-                <CleanupButton sid={editing.id} done={() => edit(undefined)} />
-              )}
-              <Button type="submit">Save name</Button>
-            </div>
-          </form>
+          <div className="actions">
+            {["stopped", "interrupted"].includes(current.status) && (
+              <CleanupButton sid={current.id} done={() => edit(undefined)} />
+            )}
+            <span className="grow" />
+            <Button
+              onClick={() => {
+                select(current, "/recovery");
+                close();
+              }}
+            >
+              Checkpoints ({points.data?.length ?? "…"})
+            </Button>
+            <Button
+              autoFocus
+              variant="primary"
+              onClick={() => {
+                select(current);
+                close();
+              }}
+            >
+              Open recording
+            </Button>
+          </div>
         </Modal>
       )}
     </Modal>

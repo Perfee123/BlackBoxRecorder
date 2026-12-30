@@ -97,6 +97,16 @@ pub enum Request {
     Analytics {
         filters: desktop::Filters,
     },
+    GitOverview {
+        root: PathBuf,
+    },
+    OpenExternal {
+        url: String,
+    },
+    OpenLogs {},
+    Verifications {
+        sid: String,
+    },
     Notes {
         sid: String,
         search: String,
@@ -210,6 +220,8 @@ pub enum Request {
         #[serde(default)]
         anchor: i64,
         range: Option<(i64, i64)>,
+        #[serde(default)]
+        filters: desktop::EventFilters,
     },
     FileHistory {
         sid: String,
@@ -331,6 +343,8 @@ pub enum Request {
         #[serde(default)]
         anchor: i64,
         range: Option<(i64, i64)>,
+        #[serde(default)]
+        filters: desktop::EventFilters,
     },
 }
 
@@ -359,6 +373,27 @@ async fn handle(app: AppHandle, w: &Workspace, r: Request) -> Result<Value> {
     let db = w.db().await?;
     match r {
         Analytics { filters } => desktop::analytics(db, filters).await,
+        GitOverview { root } => blackbox_core::git::overview(&root).await,
+        OpenExternal { url } => {
+            ensure!(
+                url.starts_with("https://github.com/"),
+                "Only GitHub HTTPS links can be opened externally"
+            );
+            #[cfg(windows)]
+            std::process::Command::new("explorer.exe")
+                .arg(&url)
+                .spawn()?;
+            Ok(Value::Null)
+        }
+        OpenLogs {} => {
+            ensure!(db.dir.exists(), "Data directory unavailable");
+            #[cfg(windows)]
+            std::process::Command::new("explorer.exe")
+                .arg(&db.dir)
+                .spawn()?;
+            Ok(Value::Null)
+        }
+        Verifications { sid } => Ok(json!(blackbox_core::verify::results(db, &sid).await?)),
         Notes {
             sid,
             search,
@@ -654,6 +689,7 @@ async fn handle(app: AppHandle, w: &Workspace, r: Request) -> Result<Value> {
             limit,
             anchor,
             range,
+            filters,
         } => {
             let Some(file) = app
                 .dialog()
@@ -663,13 +699,14 @@ async fn handle(app: AppHandle, w: &Workspace, r: Request) -> Result<Value> {
             else {
                 return Ok(Value::Null);
             };
-            let rows = desktop::windowed_events(
+            let rows = desktop::windowed_events_filtered(
                 db,
                 &sid,
                 (before, limit, anchor),
                 &search,
                 &category,
                 range,
+                filters,
             )
             .await?
             .rows;
@@ -901,9 +938,18 @@ async fn handle(app: AppHandle, w: &Workspace, r: Request) -> Result<Value> {
             limit,
             anchor,
             range,
+            filters,
         } => Ok(json!(
-            desktop::windowed_events(db, &sid, (before, limit, anchor), &search, &category, range)
-                .await?
+            desktop::windowed_events_filtered(
+                db,
+                &sid,
+                (before, limit, anchor),
+                &search,
+                &category,
+                range,
+                filters,
+            )
+            .await?
         )),
     }
 }

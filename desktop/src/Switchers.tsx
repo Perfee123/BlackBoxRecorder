@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Popover } from "radix-ui";
+import { Popover, DropdownMenu } from "radix-ui";
 import { Command } from "cmdk";
 import { useNavigate } from "react-router-dom";
 import {
@@ -8,35 +8,52 @@ import {
   Settings2,
   FolderPlus,
   Folders,
-  Clock3,
   Search,
   History,
   Plus,
   Pin,
   FolderOpen,
+  GitBranch,
+  MoreHorizontal,
+  Pencil,
+  Tag,
+  Download,
+  Trash2,
+  Info,
 } from "lucide-react";
 import { ProjectIcon, info, projectName, projectKey, normalized } from "./Projects";
 import {
+  AgentIcon,
   Button,
   Elapsed,
+  Modal,
+  StatusIndicator,
   act,
+  call,
+  cache,
+  error,
   date,
   usePrefs,
   type Home,
   type Session,
   clientName,
 } from "./ui";
+import { toast } from "sonner";
 
-export function defaultSessionName(h: Home, root: string, ms: number) {
+export function defaultSessionName(_h: Home, _root: string, ms: number) {
   const at = new Date(ms);
   const prefix = usePrefs.getState().defaultSessionPrefix.trim();
-  return (
-    (prefix || projectName(h, root)) +
-    " · " +
-    at.toLocaleDateString(undefined, { month: "short", day: "numeric" }) +
-    " " +
-    at.toLocaleTimeString(undefined, { hour12: false })
-  );
+  const timePart = at.toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+  const dayPart = at.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
+  return prefix ? `${prefix} · ${dayPart} ${timePart}` : `Session · ${dayPart} ${timePart}`;
 }
 
 export function sessionName(h: Home, s: Session) {
@@ -46,25 +63,17 @@ export function sessionName(h: Home, s: Session) {
   );
 }
 
-function dateGroupLabel(ms: number) {
-  const d = new Date(ms);
-  const now = new Date();
-  const startOf = (x: Date) =>
-    new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const diff = Math.round((startOf(now) - startOf(d)) / 86400000);
-  if (diff === 0) return "Today";
-  if (diff === 1) return "Yesterday";
-  return d.toLocaleDateString(undefined, {
+function shortDate(ms: number) {
+  return new Date(ms).toLocaleDateString(undefined, {
     month: "short",
     day: "numeric",
-    year: d.getFullYear() === now.getFullYear() ? undefined : "numeric",
   });
 }
 
-function statusTone(status: string) {
+function sessionStatusTone(status: string): "good" | "amber" | "neutral" {
   if (status === "running") return "good";
   if (status === "interrupted") return "amber";
-  return "";
+  return "neutral";
 }
 
 function Box({
@@ -123,7 +132,7 @@ function Box({
                 placeholder={
                   project
                     ? "Search projects…"
-                    : "Search sessions by name, agent or date…"
+                    : "Search by name, branch, agent, tag, or date…"
                 }
                 autoFocus
               />
@@ -247,12 +256,12 @@ export function ProjectPicker({
               </Command.Group>
             )}
             {pinned.length > 0 && (
-              <Command.Group heading="Pinned projects">
+              <Command.Group heading="Pinned">
                 {pinned.map(renderItem)}
               </Command.Group>
             )}
             {recent.length > 0 && (
-              <Command.Group heading="Recent projects">
+              <Command.Group heading="Recent">
                 {recent.map(renderItem)}
               </Command.Group>
             )}
@@ -281,22 +290,6 @@ export function ProjectPicker({
                   <Settings2 />
                   Project settings
                 </Command.Item>
-                <Command.Item
-                  onSelect={() => {
-                    const key = normalized(root);
-                    const has = p.pinnedProjects.some((x) => normalized(x) === key);
-                    p.set({
-                      pinnedProjects: has
-                        ? p.pinnedProjects.filter((x) => normalized(x) !== key)
-                        : [...p.pinnedProjects, root],
-                    });
-                  }}
-                >
-                  <Pin />
-                  {pinnedKeys.has(normalized(root))
-                    ? "Unpin project"
-                    : "Pin project"}
-                </Command.Item>
               </Command.Group>
             )}
           </>
@@ -321,126 +314,465 @@ export function SessionPicker({
 }) {
   const p = usePrefs(),
     nav = useNavigate();
+  const [groupByBranch, setGroupByBranch] = useState(
+    list.some((s) => !!s.branch),
+  );
+  const [action, setAction] = useState<{
+    mode: "rename" | "meta" | "delete";
+    s: Session;
+  }>();
+  const [draftName, setDraftName] = useState("");
+  const [draftDesc, setDraftDesc] = useState("");
+  const [draftTags, setDraftTags] = useState("");
+  const [draftGroup, setDraftGroup] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const openAction = (mode: "rename" | "meta" | "delete", s: Session) => {
+    const m = p.sessionMeta[s.id] ?? {};
+    setDraftName(sessionName(home, s));
+    setDraftDesc(m.description ?? "");
+    setDraftTags((m.tags ?? []).join(", "));
+    setDraftGroup(m.group ?? "");
+    setAction({ mode, s });
+  };
 
   return (
-    <Box
-      label="Session"
-      trigger={
-        <>
-          <span
-            className={
-              "sessionDot" + (current.status === "running" ? " live" : "")
-            }
-          />
-          <span className="truncate">{sessionName(home, current)}</span>
-          <small className={statusTone(current.status)}>
-            {current.status}
-          </small>
-        </>
-      }
-      footer={(close) => (
-        <div className="switchFooter">
-          {newSession && (
+    <>
+      <Box
+        label="Session"
+        trigger={
+          <>
+            <span
+              className={
+                "sessionDot" + (current.status === "running" ? " live" : "")
+              }
+            />
+            <span className="truncate">{sessionName(home, current)}</span>
+            {current.branch && (
+              <span className="branchLabel">
+                <GitBranch />
+                <span className="truncate">{current.branch}</span>
+              </span>
+            )}
+            <StatusIndicator
+              tone={sessionStatusTone(current.status)}
+              label={current.status[0].toUpperCase() + current.status.slice(1)}
+            />
+          </>
+        }
+        footer={(close) => (
+          <div className="switchFooter">
+            {newSession && (
+              <Button
+                className="sm"
+                onClick={() => {
+                  close();
+                  newSession();
+                }}
+              >
+                <Plus />
+                New session
+              </Button>
+            )}
+            <button
+              type="button"
+              className="link"
+              style={{ height: 26, fontSize: 12 }}
+              onClick={() => setGroupByBranch((v) => !v)}
+            >
+              <GitBranch style={{ width: 13, height: 13 }} />
+              {groupByBranch ? "Group by date" : "Group by branch"}
+            </button>
             <Button
               className="sm"
+              variant="ghost"
               onClick={() => {
                 close();
-                newSession();
+                history();
               }}
             >
-              <Plus />
-              New session
+              <History />
+              View all · {list.length}
             </Button>
-          )}
-          <Button
-            className="sm"
-            variant="ghost"
-            onClick={() => {
-              close();
-              history();
+          </div>
+        )}
+      >
+        {(close, q) => {
+          const filtered = list.filter((s) => {
+            const m = p.sessionMeta[s.id];
+            return [
+              sessionName(home, s),
+              s.branch ?? "",
+              date(s.started_ms),
+              clientName(s.client),
+              s.status,
+              s.id,
+              ...(m?.tags ?? []),
+              m?.description ?? "",
+              m?.group ?? "",
+            ]
+              .join(" ")
+              .toLowerCase()
+              .includes(q);
+          });
+          if (!filtered.length)
+            return <p className="pad muted">No matching sessions</p>;
+
+          const pinned = filtered.filter((s) => p.sessionMeta[s.id]?.pinned);
+          const rest = filtered.filter((s) => !p.sessionMeta[s.id]?.pinned);
+
+          const groups = new Map<string, Session[]>();
+          if (pinned.length) groups.set("Pinned", pinned);
+
+          for (const s of rest.slice(0, 50)) {
+            let label: string;
+            if (groupByBranch) {
+              label =
+                s.branch ||
+                p.sessionMeta[s.id]?.group ||
+                "No branch recorded";
+            } else {
+              label =
+                s.status === "running"
+                  ? "Active"
+                  : shortDate(s.started_ms);
+            }
+            if (!groups.has(label)) groups.set(label, []);
+            groups.get(label)!.push(s);
+          }
+
+          return (
+            <>
+              {Array.from(groups.entries()).map(([heading, items]) => (
+                <Command.Group key={heading} heading={heading}>
+                  {items.map((s) => {
+                    const meta = p.sessionMeta[s.id];
+                    return (
+                      <div
+                        key={s.id}
+                        className="sessionItemRow"
+                        data-active={s.id === current.id}
+                      >
+                        <button
+                          type="button"
+                          className="bar min-w-0 text-left"
+                          style={{ gap: 8 }}
+                          onClick={() => {
+                            p.set({ sid: s.id });
+                            close();
+                            nav({ search: "" });
+                          }}
+                        >
+                          <AgentIcon client={s.client} />
+                          <div className="min-w-0 grow">
+                            <div className="bar" style={{ gap: 6 }}>
+                              <strong className="truncate" style={{ fontSize: 12.5 }}>
+                                {sessionName(home, s)}
+                              </strong>
+                              {meta?.pinned && (
+                                <Pin
+                                  style={{
+                                    width: 11,
+                                    height: 11,
+                                    color: "var(--orange)",
+                                    flexShrink: 0,
+                                  }}
+                                />
+                              )}
+                            </div>
+                            <p className="truncate" style={{ fontSize: 11.5 }}>
+                              {clientName(s.client)}
+                              {s.branch && !groupByBranch ? ` · ${s.branch}` : ""}
+                              {meta?.tags?.length ? ` · ${meta.tags.slice(0, 2).join(", ")}` : ""}
+                            </p>
+                          </div>
+                        </button>
+                        <small className="tabular-nums muted" style={{ fontSize: 11.5 }}>
+                          {shortDate(s.started_ms)}
+                        </small>
+                        <small className="tabular-nums muted" style={{ fontSize: 11.5, textAlign: "right" }}>
+                          <Elapsed session={s} />
+                        </small>
+                        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                          <StatusIndicator
+                            tone={sessionStatusTone(s.status)}
+                            label={s.status[0].toUpperCase() + s.status.slice(1)}
+                          />
+                        </div>
+                        <DropdownMenu.Root>
+                          <DropdownMenu.Trigger asChild>
+                            <button
+                              type="button"
+                              className="icon"
+                              style={{ width: 24, height: 24 }}
+                              aria-label="Session actions"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <MoreHorizontal />
+                            </button>
+                          </DropdownMenu.Trigger>
+                          <DropdownMenu.Portal>
+                            <DropdownMenu.Content
+                              className="menu"
+                              align="end"
+                              sideOffset={4}
+                              style={{ minWidth: 190, zIndex: 95 }}
+                            >
+                              <DropdownMenu.Item
+                                className="option"
+                                onSelect={() => openAction("rename", s)}
+                              >
+                                <span className="bar">
+                                  <Pencil style={{ width: 13, height: 13 }} />
+                                  Rename session
+                                </span>
+                              </DropdownMenu.Item>
+                              <DropdownMenu.Item
+                                className="option"
+                                onSelect={() => openAction("meta", s)}
+                              >
+                                <span className="bar">
+                                  <Tag style={{ width: 13, height: 13 }} />
+                                  Description &amp; tags
+                                </span>
+                              </DropdownMenu.Item>
+                              <DropdownMenu.Item
+                                className="option"
+                                onSelect={() => {
+                                  const isPinned = !!meta?.pinned;
+                                  p.set({
+                                    sessionMeta: {
+                                      ...p.sessionMeta,
+                                      [s.id]: { ...meta, pinned: !isPinned },
+                                    },
+                                  });
+                                  toast.success(
+                                    isPinned ? "Session unpinned" : "Session pinned",
+                                  );
+                                }}
+                              >
+                                <span className="bar">
+                                  <Pin style={{ width: 13, height: 13 }} />
+                                  {meta?.pinned ? "Unpin" : "Pin"}
+                                </span>
+                              </DropdownMenu.Item>
+                              <DropdownMenu.Item
+                                className="option"
+                                onSelect={() => {
+                                  p.set({ sid: s.id });
+                                  close();
+                                  history();
+                                }}
+                              >
+                                <span className="bar">
+                                  <Info style={{ width: 13, height: 13 }} />
+                                  View details
+                                </span>
+                              </DropdownMenu.Item>
+                              <DropdownMenu.Item
+                                className="option"
+                                onSelect={() => {
+                                  p.set({ sid: s.id });
+                                  close();
+                                  nav("/capsules");
+                                }}
+                              >
+                                <span className="bar">
+                                  <Download style={{ width: 13, height: 13 }} />
+                                  Export evidence
+                                </span>
+                              </DropdownMenu.Item>
+                              {s.status !== "running" && (
+                                <>
+                                  <DropdownMenu.Separator
+                                    style={{
+                                      height: 1,
+                                      background: "var(--hair)",
+                                      margin: "4px 0",
+                                    }}
+                                  />
+                                  <DropdownMenu.Item
+                                    className="option bad"
+                                    onSelect={() => openAction("delete", s)}
+                                  >
+                                    <span className="bar">
+                                      <Trash2 style={{ width: 13, height: 13 }} />
+                                      Delete session
+                                    </span>
+                                  </DropdownMenu.Item>
+                                </>
+                              )}
+                            </DropdownMenu.Content>
+                          </DropdownMenu.Portal>
+                        </DropdownMenu.Root>
+                      </div>
+                    );
+                  })}
+                </Command.Group>
+              ))}
+            </>
+          );
+        }}
+      </Box>
+
+      {action?.mode === "rename" && (
+        <Modal title="Rename session" close={() => setAction(undefined)}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              p.set({
+                sessionNames: {
+                  ...p.sessionNames,
+                  [action.s.id]: draftName.trim(),
+                },
+              });
+              toast.success("Session renamed");
+              setAction(undefined);
             }}
           >
-            <History />
-            View all sessions · {list.length}
-          </Button>
-        </div>
+            <label>
+              Session name
+              <input
+                autoFocus
+                maxLength={96}
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                placeholder={defaultSessionName(
+                  home,
+                  action.s.root,
+                  action.s.started_ms,
+                )}
+              />
+            </label>
+            <div className="actions">
+              <Button type="button" onClick={() => setAction(undefined)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary">
+                Save name
+              </Button>
+            </div>
+          </form>
+        </Modal>
       )}
-    >
-      {(close, q) => {
-        const filtered = list.filter((s) =>
-          [
-            sessionName(home, s),
-            date(s.started_ms),
-            clientName(s.client),
-            s.status,
-            s.id,
-          ]
-            .join(" ")
-            .toLowerCase()
-            .includes(q),
-        );
-        if (!filtered.length)
-          return <p className="pad muted">No matching sessions</p>;
 
-        const renderItem = (s: Session) => (
-          <Command.Item
-            key={s.id}
-            value={s.id}
-            onSelect={() => {
-              p.set({ sid: s.id });
-              close();
-              nav({ search: "" });
+      {action?.mode === "meta" && (
+        <Modal title="Session details & tags" close={() => setAction(undefined)}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const tags = draftTags
+                .split(",")
+                .map((x) => x.trim())
+                .filter(Boolean)
+                .slice(0, 8);
+              p.set({
+                sessionMeta: {
+                  ...p.sessionMeta,
+                  [action.s.id]: {
+                    ...p.sessionMeta[action.s.id],
+                    description: draftDesc.trim(),
+                    tags,
+                    group: draftGroup.trim(),
+                  },
+                },
+              });
+              toast.success("Session updated");
+              setAction(undefined);
             }}
           >
-            <Clock3 />
-            <div className="grow min-w-0">
-              <strong className="block truncate">{sessionName(home, s)}</strong>
-              <p className="truncate">
-                {date(s.started_ms)} · {clientName(s.client)}
-              </p>
-            </div>
-            <div className="bar" style={{ gap: 6, flexShrink: 0 }}>
-              <small className="tabular-nums">
-                <Elapsed session={s} />
-              </small>
-              <span className={"badge " + statusTone(s.status)}>
-                {s.status}
-              </span>
-              {s.id === current.id && <Check />}
-            </div>
-          </Command.Item>
-        );
-
-        const currentGroup = !q
-          ? filtered.filter((s) => s.id === current.id)
-          : [];
-        const remaining = q
-          ? filtered
-          : filtered.filter((s) => s.id !== current.id).slice(0, 40);
-
-        const groups = new Map<string, Session[]>();
-        for (const s of remaining) {
-          const label =
-            s.status === "running" ? "Active" : dateGroupLabel(s.started_ms);
-          if (!groups.has(label)) groups.set(label, []);
-          groups.get(label)!.push(s);
-        }
-
-        return (
-          <>
-            {currentGroup.length > 0 && (
-              <Command.Group heading="Current session">
-                {currentGroup.map(renderItem)}
-              </Command.Group>
+            <label>
+              Description
+              <textarea
+                value={draftDesc}
+                onChange={(e) => setDraftDesc(e.target.value)}
+                placeholder="What was worked on during this session?"
+                style={{ height: 80 }}
+              />
+            </label>
+            <label>
+              Tags
+              <input
+                value={draftTags}
+                onChange={(e) => setDraftTags(e.target.value)}
+                placeholder="bugfix, refactor, feature"
+              />
+            </label>
+            {!action.s.branch && (
+              <label>
+                Group (for non-Git projects)
+                <input
+                  value={draftGroup}
+                  onChange={(e) => setDraftGroup(e.target.value)}
+                  placeholder="Optional organizational group"
+                />
+              </label>
             )}
-            {Array.from(groups.entries()).map(([heading, items]) => (
-              <Command.Group key={heading} heading={heading}>
-                {items.map(renderItem)}
-              </Command.Group>
-            ))}
-          </>
-        );
-      }}
-    </Box>
+            <div className="actions">
+              <Button type="button" onClick={() => setAction(undefined)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary">
+                Save
+              </Button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {action?.mode === "delete" && (
+        <Modal
+          title="Delete session?"
+          close={() => !busy && setAction(undefined)}
+        >
+          <p className="mb-3">
+            Permanently remove{" "}
+            <strong>{sessionName(home, action.s)}</strong> and its recorded
+            events and checkpoints. Shared snapshot blobs kept by other
+            checkpoints remain safe.
+          </p>
+          <div className="actions">
+            <Button disabled={busy} onClick={() => setAction(undefined)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  const preview = await call<{
+                    sessions: string[];
+                    token: string;
+                  }>("cleanup", {
+                    sid: action.s.id,
+                    confirm: false,
+                    token: null,
+                  });
+                  if (preview.sessions.length) {
+                    await call("cleanup", {
+                      sid: action.s.id,
+                      confirm: true,
+                      token: preview.token,
+                    });
+                    toast.success("Session deleted");
+                    await cache.invalidateQueries();
+                  } else {
+                    toast.info("Session cannot be deleted yet");
+                  }
+                  setAction(undefined);
+                } catch (e) {
+                  error(e);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              {busy ? "Deleting…" : "Delete session"}
+            </Button>
+          </div>
+        </Modal>
+      )}
+    </>
   );
 }

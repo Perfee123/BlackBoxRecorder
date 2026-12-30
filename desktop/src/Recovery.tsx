@@ -1,5 +1,4 @@
-import { Choice, Refresh, Empty, usePrefs } from "./ui";
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Code, SourceView } from "./SourceView";
 import {
@@ -9,14 +8,22 @@ import {
   ChevronRight,
   ChevronDown,
   Files,
+  Undo2,
+  FileText,
+  ArrowLeftRight,
+  Info,
+  History,
 } from "lucide-react";
-import { Undo2, FileText } from "lucide-react";
 import {
   Button,
+  Choice,
+  Empty,
   Header,
   Status,
+  StatusIndicator,
   Json,
   Modal,
+  Refresh,
   Virtual,
   call,
   error,
@@ -28,6 +35,7 @@ import {
   usePoints,
   type PageProps,
 } from "./ui";
+
 export type Manifest = {
   files: Record<string, { stored: boolean; hash?: string; size: number }>;
   issues: Record<string, string>;
@@ -45,6 +53,49 @@ type Review = {
 };
 type Plan = { token: string; files: Review[] };
 type Point = { id: string; type: string; path: string | null; at_ms: number };
+type Batch = {
+  id: string;
+  started_ms: number;
+  state: string;
+  files: {
+    path: string;
+    state: string;
+    action: string;
+    observed?: string;
+    safety_point?: string;
+    applied?: boolean;
+  }[];
+};
+
+function IndeterminateCheckbox({
+  checked,
+  indeterminate,
+  disabled,
+  label,
+  onChange,
+}: {
+  checked: boolean;
+  indeterminate: boolean;
+  disabled?: boolean;
+  label: string;
+  onChange: () => void;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = indeterminate;
+  }, [indeterminate]);
+  return (
+    <input
+      ref={ref}
+      type="checkbox"
+      aria-label={label}
+      disabled={disabled}
+      checked={checked}
+      onChange={onChange}
+    />
+  );
+}
+
 export function FilePicker({
   manifest,
   selected,
@@ -98,18 +149,20 @@ export function FilePicker({
               <code className="truncate">
                 <FileText /> {path}
               </code>
-              <small className={file.stored ? "good" : ""}>
+              <small className={file.stored ? "good tabular-nums" : "muted"}>
                 {file.stored ? bytes(file.size) : "Hashes only"}
               </small>
               {inspect && file.stored && (
-                <Button onClick={() => inspect(path)}>Read</Button>
+                <Button className="sm" onClick={() => inspect(path)}>
+                  Read
+                </Button>
               )}
             </div>
           );
         }}
       />
       {Object.keys(manifest.issues).length > 0 && (
-        <details>
+        <details className="mt-2">
           <summary>Unavailable files</summary>
           <Json value={manifest.issues} />
         </details>
@@ -117,6 +170,7 @@ export function FilePicker({
     </>
   );
 }
+
 export function ReviewPlan({
   plan,
   apply,
@@ -126,8 +180,7 @@ export function ReviewPlan({
   apply: (parents: boolean) => Promise<void>;
   close: () => void;
 }) {
-  const [unified, mode] = useState(usePrefs.getState().diffMode),
-    [parents, allow] = useState(false),
+  const [parents, allow] = useState(false),
     [confirmed, confirm] = useState(false),
     [busy, work] = useState(false),
     [picked, pick] = useState(plan.files[0]?.path ?? "");
@@ -152,27 +205,21 @@ export function ReviewPlan({
         if (!busy) close();
       }}
     >
-      <p className="warn">
+      <p className="infoNote mb-3">
+        <Info />
         Pause other writers before restoring. Replacements save a safety copy.
-        Check the journal before retrying if a batch partially fails.
+        Check Recovery history if a batch partially fails.
       </p>
       <div className="reviewSummary">
-        <span className="badge">{modifiedCount} to apply</span>
-        <span className="badge">{unchangedCount} unchanged</span>
+        <StatusIndicator tone="neutral" label={`${modifiedCount} to apply`} />
+        <StatusIndicator tone="neutral" label={`${unchangedCount} unchanged`} />
         {conflictCount > 0 && (
-          <span className="badge amber">
-            {conflictCount} {conflictCount === 1 ? "conflict" : "conflicts"}
-          </span>
+          <StatusIndicator
+            tone="amber"
+            icon
+            label={`${conflictCount} ${conflictCount === 1 ? "conflict" : "conflicts"}`}
+          />
         )}
-        <div className="grow" />
-        <div className="segments">
-          <button aria-pressed={!unified} onClick={() => mode(false)}>
-            Side by side
-          </button>
-          <button aria-pressed={unified} onClick={() => mode(true)}>
-            Unified
-          </button>
-        </div>
       </div>
       <div className="reviewDesk">
         <div className="reviewList" role="listbox" aria-label="Affected files">
@@ -191,9 +238,12 @@ export function ReviewPlan({
                 <small className="block truncate muted">{f.path}</small>
               </div>
               {f.conflict ? (
-                <span className="badge amber">conflict</span>
+                <StatusIndicator tone="amber" label="Conflict" />
               ) : (
-                <span className="badge">{f.action}</span>
+                <StatusIndicator
+                  tone="neutral"
+                  label={f.action[0].toUpperCase() + f.action.slice(1)}
+                />
               )}
             </button>
           ))}
@@ -203,19 +253,20 @@ export function ReviewPlan({
             <>
               <div className="bar wrap mb-2">
                 <strong className="path grow">{active.path}</strong>
-                <span className="badge">{active.action}</span>
                 {active.conflict && (
-                  <span className="badge amber">
-                    Conflict · Current content will be replaced
-                  </span>
+                  <StatusIndicator
+                    tone="amber"
+                    icon
+                    label="Conflict · Current content will be replaced"
+                  />
                 )}
               </div>
-              <p className="mb-2">
+              <p className="mb-2 tabular-nums">
                 Current {active.current ? bytes(active.current.bytes) : "missing"}{" "}
                 → Snapshot {bytes(active.snapshot.bytes)}
               </p>
               {(active.current?.truncated || active.snapshot.truncated) && (
-                <p className="warn mb-2">
+                <p className="infoNote mb-2">
                   Preview truncated to 4,096 characters. Recovery uses the
                   entire file.
                 </p>
@@ -228,12 +279,12 @@ export function ReviewPlan({
                 <Code
                   text={active.current?.text ?? ""}
                   other={active.snapshot.text}
-                  unified={unified}
+                  unified
                   path={active.path}
                 />
               )}
               <details className="mt-2">
-                <summary>File fingerprints</summary>
+                <summary>Advanced details · File fingerprints</summary>
                 <Json
                   value={{
                     current: active.current_hash,
@@ -286,13 +337,15 @@ export function ReviewPlan({
     </Modal>
   );
 }
+
 type Change = { path: string; kind: string };
+
 function Browser({
   manifest,
   diff,
   other,
   selected,
-  toggle,
+  onSelectChange,
   reading,
   read,
 }: {
@@ -300,12 +353,15 @@ function Browser({
   diff?: Change[];
   other?: Manifest;
   selected: string[];
-  toggle: (p: string) => void;
+  onSelectChange: (next: string[]) => void;
   reading: string;
   read: (p: string) => void;
 }) {
   const [search, filter] = useState(""),
     [closed, collapse] = useState<string[]>([]);
+  const eligiblePaths = Object.keys(manifest.files).filter(
+    (p) => manifest.files[p]?.stored,
+  );
   const rows: {
       path: string;
       folder: boolean;
@@ -313,8 +369,8 @@ function Browser({
       kind?: string;
     }[] = [],
     seen = new Set<string>();
-  for (const file of diff ??
-    Object.keys(manifest.files).map((path) => ({ path, kind: "" }))) {
+  const sourceList = diff ?? Object.keys(manifest.files).map((path) => ({ path, kind: "" }));
+  for (const file of sourceList) {
     const path = file.path;
     if (!path.toLowerCase().includes(search.toLowerCase())) continue;
     const parts = path.split("/");
@@ -322,12 +378,35 @@ function Browser({
       const name = parts.slice(0, i + 1).join("/"),
         folder = i < parts.length - 1;
       if (!seen.has(name)) {
-        rows.push({ path: name, folder, depth: i, kind: file.kind });
+        rows.push({ path: name, folder, depth: i, kind: folder ? undefined : file.kind });
         seen.add(name);
       }
       if (folder && closed.includes(name) && !search) break;
     }
   }
+
+  const toggleFile = (p: string) => {
+    if (selected.includes(p)) {
+      onSelectChange(selected.filter((x) => x !== p));
+    } else if (selected.length < 64) {
+      onSelectChange([...selected, p]);
+    }
+    read(p);
+  };
+
+  const toggleFolder = (folderPath: string) => {
+    const prefix = folderPath + "/";
+    const children = eligiblePaths.filter((p) => p.startsWith(prefix));
+    if (!children.length) return;
+    const allChosen = children.every((p) => selected.includes(p));
+    if (allChosen) {
+      onSelectChange(selected.filter((x) => !x.startsWith(prefix)));
+    } else {
+      const merged = Array.from(new Set([...selected, ...children])).slice(0, 64);
+      onSelectChange(merged);
+    }
+  };
+
   return (
     <div className="browser">
       <input
@@ -338,32 +417,63 @@ function Browser({
         onChange={(e) => filter(e.target.value)}
       />
       {!rows.length && (
-        <p className="pad">
+        <p className="pad muted">
           {diff ? "No matching changes" : "No matching files"}
         </p>
       )}
       <Virtual
         key={search}
         size={37}
-        height={Math.min(390, Math.max(80, rows.length * 37))}
+        height={Math.min(410, Math.max(80, rows.length * 37))}
         count={rows.length}
         item={(i) => {
           const { path, folder, depth, kind } = rows[i],
             shut = closed.includes(path) && !search,
             stored = manifest.files[path]?.stored;
           const I = folder ? (shut ? Folder : FolderOpen) : FileText;
+
+          const folderChildren = folder
+            ? eligiblePaths.filter((p) => p.startsWith(path + "/"))
+            : [];
+          const folderSelectedCount = folder
+            ? folderChildren.filter((p) => selected.includes(p)).length
+            : 0;
+          const folderChecked =
+            folderChildren.length > 0 &&
+            folderSelectedCount === folderChildren.length;
+          const folderIndeterminate =
+            folderSelectedCount > 0 && !folderChecked;
+
           return (
             <div
               className="branch"
               data-active={reading === path}
-              style={{ paddingLeft: Math.min(5, depth) * 12 + 3 }}
+              style={{ paddingLeft: Math.min(5, depth) * 12 + 6 }}
             >
               {folder ? (
-                shut ? (
-                  <ChevronRight />
-                ) : (
-                  <ChevronDown />
-                )
+                <>
+                  <button
+                    type="button"
+                    aria-label={shut ? `Expand ${path}` : `Collapse ${path}`}
+                    style={{ width: 16, height: 16, flex: "none", display: "grid", placeItems: "center", padding: 0 }}
+                    onClick={() =>
+                      collapse(
+                        shut
+                          ? closed.filter((x) => x !== path)
+                          : [...closed, path],
+                      )
+                    }
+                  >
+                    {shut ? <ChevronRight style={{ width: 13, height: 13 }} /> : <ChevronDown style={{ width: 13, height: 13 }} />}
+                  </button>
+                  <IndeterminateCheckbox
+                    label={`Select folder ${path}`}
+                    checked={folderChecked}
+                    indeterminate={folderIndeterminate}
+                    disabled={!folderChildren.length}
+                    onChange={() => toggleFolder(path)}
+                  />
+                </>
               ) : (
                 <input
                   type="checkbox"
@@ -373,7 +483,7 @@ function Browser({
                     (!selected.includes(path) && selected.length >= 64)
                   }
                   checked={selected.includes(path)}
-                  onChange={() => toggle(path)}
+                  onChange={() => toggleFile(path)}
                 />
               )}
               <button
@@ -391,13 +501,13 @@ function Browser({
                 <I />
                 <span className="truncate grow">{path.split("/").at(-1)}</span>
                 {!folder && (
-                  <small className={stored ? "good" : "muted"}>
+                  <small className={stored ? "good tabular-nums" : "muted"}>
                     {kind ||
                       (stored
                         ? bytes(manifest.files[path].size)
                         : other?.files[path]?.stored
                           ? "Other"
-                          : "Hash")}
+                          : "Hash only")}
                   </small>
                 )}
               </button>
@@ -408,6 +518,7 @@ function Browser({
     </div>
   );
 }
+
 export default function Recovery({ session: s }: PageProps) {
   const sid = s!.id,
     [params] = useSearchParams(),
@@ -416,7 +527,9 @@ export default function Recovery({ session: s }: PageProps) {
       sid,
     }),
     journal = useData<Batch[]>("journal", { sid });
-  const [tab, switchTab] = useState("Snapshots");
+  const [tab, switchTab] = useState<"Checkpoints" | "Compare" | "Journal">(
+    "Checkpoints",
+  );
   const [chosen, choose] = useState(params.get("point") ?? ""),
     [after, compare] = useState(""),
     [selected, select] = useState<string[]>([]),
@@ -426,6 +539,7 @@ export default function Recovery({ session: s }: PageProps) {
   const [reading, read] = useState<string | undefined>(
     params.get("path") ?? undefined,
   );
+
   const options = [
     ...(checkpoints.data ?? []).map((p) => ({
       ...p,
@@ -436,11 +550,12 @@ export default function Recovery({ session: s }: PageProps) {
       .filter((p) => p.path)
       .map((p) => ({ ...p, snapshot: true })),
   ].sort((a, b) => b.at_ms - a.at_ms);
+
   const point = chosen
       ? options.find((p) => p.id === chosen)
       : tab === "Compare"
-        ? options.find((p) => !p.path)
-        : options[0],
+        ? options.find((p) => p.snapshot && !p.path) ?? options.find((p) => !p.path)
+        : options.find((p) => p.snapshot) ?? options[0],
     id = point?.id ?? "";
   const manifest = useData<Manifest>(
     "manifest",
@@ -453,42 +568,41 @@ export default function Recovery({ session: s }: PageProps) {
     !!after && !!point && !point.path,
   );
   const other = useData<Manifest>("manifest", { id: after }, !!after);
+
   const active =
     point?.path ||
     reading ||
     (after
       ? (diff.data?.find(
           (d) =>
-            d.path.startsWith("src/") &&
             manifest.data?.files[d.path]?.stored &&
             other.data?.files[d.path]?.stored,
-        )?.path ??
-        diff.data?.find(
-          (d) =>
-            manifest.data?.files[d.path]?.stored &&
-            other.data?.files[d.path]?.stored,
-        )?.path ??
-        diff.data?.[0]?.path)
+        )?.path ?? diff.data?.[0]?.path)
       : manifest.data &&
         (Object.keys(manifest.data.files).find(
-          (p) => p.startsWith("src/") && manifest.data!.files[p].stored,
+          (p) => manifest.data!.files[p].stored,
         ) ??
-          Object.keys(manifest.data.files).find(
-            (p) => manifest.data!.files[p].stored,
-          ))) ||
+          Object.keys(manifest.data.files)[0])) ||
     "";
+
   const primary = point?.path || manifest.data?.files[active]?.stored;
   const secondary = other.data?.files[active]?.stored;
+  const eligibleCount = manifest.data
+    ? Object.values(manifest.data.files).filter((x) => x.stored).length
+    : 0;
+
   function selectPoint(next: string) {
     choose(next);
     compare("");
     select([]);
     read(undefined);
   }
+
   const items = (point?.path ? [point.path] : selected).map((path) => ({
     path,
     point: id,
   }));
+
   async function run(parents?: boolean) {
     if (!id || busy) return;
     work(true);
@@ -517,28 +631,40 @@ export default function Recovery({ session: s }: PageProps) {
       }
     }
   }
+
   return (
     <>
-      <Header title="Recovery">
-        <div className="segments">
-          {["Snapshots", "Compare", "Journal"].map((t) => (
+      <Header
+        title="Recovery"
+        sub="Browse checkpoints, compare snapshots, and safely restore files."
+      >
+        <div className="segments" role="tablist">
+          {(
+            [
+              ["Checkpoints", "Checkpoints"],
+              ["Compare", "Compare changes"],
+              ["Journal", "Journal"],
+            ] as const
+          ).map(([key, label]) => (
             <button
-              key={t}
-              aria-pressed={tab === t}
+              key={key}
+              role="tab"
+              aria-selected={tab === key}
+              aria-pressed={tab === key}
               onClick={() => {
-                if (t === "Compare" && !after) {
+                if (key === "Compare" && !after) {
                   const versions = options.filter((p) => p.snapshot && !p.path);
                   if (!chosen && versions.length >= 2) {
                     selectPoint(versions[1].id);
                     compare(versions[0].id);
                   } else if (point?.path) selectPoint(versions[0]?.id ?? "");
                 }
-                if (t === "Snapshots") compare("");
+                if (key === "Checkpoints") compare("");
                 read(undefined);
-                switchTab(t);
+                switchTab(key);
               }}
             >
-              {t}
+              {label}
             </button>
           ))}
         </div>
@@ -556,15 +682,17 @@ export default function Recovery({ session: s }: PageProps) {
           }
         />
       </Header>
+
       <Status query={points} />
-      <Status query={checkpoints} />
+      <Status query={checkpoints} skeletonRows={4} />
+
       {tab !== "Journal" && (
         <>
           {point ? (
             <>
               <div className="snapshotBar">
                 <Choice
-                  aria-label="Recovery point"
+                  aria-label="Source checkpoint"
                   value={id}
                   disabled={busy}
                   onChange={(e) => selectPoint(e.target.value)}
@@ -587,9 +715,24 @@ export default function Recovery({ session: s }: PageProps) {
                 </Choice>
                 {tab === "Compare" && (
                   <>
-                    <ChevronRight />
+                    <Button
+                      className="sm"
+                      variant="ghost"
+                      disabled={!after}
+                      title="Swap source and destination checkpoints"
+                      onClick={() => {
+                        const prevA = id;
+                        const prevB = after;
+                        choose(prevB);
+                        compare(prevA);
+                        select([]);
+                      }}
+                    >
+                      <ArrowLeftRight />
+                      Swap
+                    </Button>
                     <Choice
-                      aria-label="Compare with"
+                      aria-label="Destination checkpoint"
                       value={after}
                       onChange={(e) => {
                         choose(id);
@@ -599,7 +742,7 @@ export default function Recovery({ session: s }: PageProps) {
                       }}
                     >
                       <option value="">
-                        Choose later or earlier checkpoint…
+                        Choose second checkpoint…
                       </option>
                       {checkpoints.data
                         ?.filter((p) => p.id !== id)
@@ -614,49 +757,68 @@ export default function Recovery({ session: s }: PageProps) {
                   </>
                 )}
               </div>
+
               <div className="panel">
-                <div className="row wrap">
-                  <Camera />
+                <div className="row wrap" style={{ gap: 10 }}>
+                  <Camera
+                    style={{
+                      color: point.snapshot ? "var(--positive)" : "var(--muted)",
+                    }}
+                  />
                   <strong>
                     {point.type === "safety"
-                      ? "Safety checkpoint"
+                      ? "Safety copy"
                       : point.path
                         ? "Stored file"
                         : point.snapshot
                           ? "Content snapshot"
-                          : "Fingerprints only"}
+                          : "Hashes only"}
                   </strong>
-                  <span className="grow muted">
+                  <span className="grow muted tabular-nums">
                     {point.path
-                      ? "1 file"
+                      ? "· 1 stored file"
                       : manifest.data &&
-                        Object.keys(manifest.data.files).length +
-                          " files · " +
-                          Object.values(manifest.data.files).filter(
-                            (x) => x.stored,
-                          ).length +
-                          " stored"}
+                        `· ${Object.keys(manifest.data.files).length} files · ${eligibleCount} stored for recovery`}
                   </span>
-                  {after && (
-                    <span className="badge">
-                      {diff.data?.length ?? "…"} changes · Restore from first
-                    </span>
+                  {after && diff.data && (
+                    <StatusIndicator
+                      tone="neutral"
+                      label={`${diff.data.length} ${diff.data.length === 1 ? "change" : "changes"}`}
+                    />
                   )}
-                  <code>{time(point.at_ms)}</code>
+                  <code className="muted">{time(point.at_ms)}</code>
                 </div>
-                {!point.path && <Status query={manifest} />}
+
+                {!point.path && <Status query={manifest} skeletonRows={4} />}
                 {after && (
                   <>
                     <Status query={diff} />
                     <Status query={other} />
                   </>
                 )}
+
                 {tab === "Compare" && !after && (
-                  <p className="warn">
-                    Choose a second checkpoint to see changed paths. Recovery
-                    always uses the first checkpoint.
-                  </p>
+                  <div style={{ padding: "12px 14px" }}>
+                    <div className="infoNote">
+                      <Info />
+                      Select a second checkpoint above to inspect created,
+                      modified, deleted, and renamed files. Recovery restores
+                      from the first checkpoint.
+                    </div>
+                  </div>
                 )}
+
+                {!point.snapshot && (
+                  <div style={{ padding: "12px 14px" }}>
+                    <div className="infoNote">
+                      <Info />
+                      This checkpoint stores SHA/BLAKE3 hashes only. File
+                      contents are unavailable, so selection is disabled. Pick a
+                      content-enabled snapshot to preview or restore files.
+                    </div>
+                  </div>
+                )}
+
                 <div className={"recoveryDesk" + (point.path ? " single" : "")}>
                   {!point.path && manifest.data && (
                     <Browser
@@ -670,15 +832,10 @@ export default function Recovery({ session: s }: PageProps) {
                         choose(id);
                         read(p);
                       }}
-                      toggle={(p) => {
+                      onSelectChange={(next) => {
                         if (!busy) {
                           choose(id);
-                          select(
-                            selected.includes(p)
-                              ? selected.filter((x) => x !== p)
-                              : [...selected, p],
-                          );
-                          read(p);
+                          select(next);
                         }
                       }}
                     />
@@ -693,7 +850,7 @@ export default function Recovery({ session: s }: PageProps) {
                           path={active}
                         />
                         {after && !(primary && secondary) && (
-                          <p>
+                          <p className="infoNote mt-2">
                             Only the {primary ? "first" : "second"} checkpoint
                             has stored contents for this path.
                           </p>
@@ -701,39 +858,43 @@ export default function Recovery({ session: s }: PageProps) {
                       </>
                     ) : (
                       <div className="pad">
-                        <Files />
+                        <Files style={{ color: "var(--muted)", marginBottom: 8 }} />
                         <h2>{active || "File preview"}</h2>
                         <p>
                           {!point.snapshot
-                            ? "This checkpoint contains hashes only."
+                            ? "This checkpoint contains hashes only. Select a content snapshot to preview or restore."
                             : active
                               ? "No stored content for this path."
-                              : "Select a stored file to read its contents."}
+                              : "Select a stored file from the explorer to preview its contents."}
                         </p>
-                        {active && (
-                          <code>{manifest.data?.files[active]?.hash}</code>
+                        {active && manifest.data?.files[active]?.hash && (
+                          <p className="mono muted mt-2" style={{ fontSize: 11.5 }}>
+                            {manifest.data.files[active].hash}
+                          </p>
                         )}
                       </div>
                     )}
                   </section>
                 </div>
+
                 {manifest.data &&
                   Object.keys(manifest.data.issues).length > 0 && (
-                    <details>
+                    <details className="pad">
                       <summary>Unavailable files</summary>
                       <Json value={manifest.data.issues} />
                     </details>
                   )}
+
                 <div className="row wrap">
                   <span className="grow muted tabular-nums">
-                    {items.length} selected · Up to 64 files
+                    {items.length} selected · Max 64 files per batch
                   </span>
                   {!point.path && manifest.data && (
                     <>
                       {after && diff.data && diff.data.length > 0 && (
                         <Button
                           className="sm"
-                          disabled={busy}
+                          disabled={busy || !eligibleCount}
                           onClick={() => {
                             const changed = diff.data!
                               .map((d) => d.path)
@@ -747,7 +908,12 @@ export default function Recovery({ session: s }: PageProps) {
                       )}
                       <Button
                         className="sm"
-                        disabled={busy}
+                        disabled={busy || !eligibleCount}
+                        title={
+                          eligibleCount
+                            ? "Select eligible stored files (up to 64)"
+                            : "No restorable file contents in this checkpoint"
+                        }
                         onClick={() => {
                           const all = Object.keys(manifest.data!.files)
                             .filter((p) => manifest.data!.files[p]?.stored)
@@ -782,146 +948,143 @@ export default function Recovery({ session: s }: PageProps) {
               </div>
             </>
           ) : chosen && !checkpoints.isPending && !points.isPending ? (
-            <p>
-              That checkpoint is unavailable.{" "}
-              <Button
-                onClick={() => {
-                  choose("");
-                  select([]);
-                  compare("");
-                }}
-              >
-                View latest
-              </Button>
-            </p>
+            <div className="panel">
+              <Empty title="Checkpoint unavailable">
+                <Button
+                  onClick={() => {
+                    choose("");
+                    select([]);
+                    compare("");
+                  }}
+                >
+                  View latest
+                </Button>
+              </Empty>
+            </div>
           ) : (
             !checkpoints.isPending &&
             !points.isPending &&
             !points.error &&
             !checkpoints.error && (
-              <Empty title="No recovery points">
-                <p>
-                  Create a checkpoint with file contents to enable recovery.
-                </p>
-              </Empty>
+              <div className="panel">
+                <Empty
+                  title="No recovery checkpoints yet"
+                  description="Create a checkpoint with file contents to preview and restore files safely."
+                  icon={Camera}
+                />
+              </div>
             )
           )}
           {points.data?.truncated && (
-            <p>Only the latest 1,000 recovery points are listed.</p>
+            <p className="mt-2">Only the latest 1,000 recovery points are listed.</p>
           )}
         </>
       )}
+
       {tab === "Journal" && (
         <div className="stack">
-          <Status query={journal} />
+          <Status query={journal} skeletonRows={4} />
           {journal.data?.length === 0 && (
-            <Empty title="No recovery operations">
-              <p>
-                Restored files and their safety copies will appear here.
-                Previewing a recovery does not change files.
-              </p>
-            </Empty>
+            <div className="panel">
+              <Empty
+                title="No recovery operations"
+                description="Restored files and their safety copies will appear here. Previewing a recovery never changes files on disk."
+                icon={History}
+              />
+            </div>
           )}
           {journal.data?.map((b) => (
             <section className="panel" key={b.id}>
-              <div className="row">
-                <strong>{date(b.started_ms)}</strong>
-                <code className="grow muted">
-                  Batch {b.id.slice(0, 8)} · {b.files.length}{" "}
-                  {b.files.length === 1 ? "file" : "files"}
-                </code>
-                <span
-                  className={
-                    "badge " +
-                    (b.state === "applied"
+              <div className="row wrap">
+                <strong className="tabular-nums">{date(b.started_ms)}</strong>
+                <span className="grow muted tabular-nums">
+                  {b.files.length} {b.files.length === 1 ? "file" : "files"} ·{" "}
+                  <code className="mono">{b.id.slice(0, 8)}</code>
+                </span>
+                <StatusIndicator
+                  tone={
+                    b.state === "applied"
                       ? "good"
                       : /fail|partial/.test(b.state)
                         ? "amber"
-                        : "")
+                        : "neutral"
                   }
-                >
-                  {b.state}
-                </span>
+                  label={b.state[0].toUpperCase() + b.state.slice(1)}
+                  icon
+                />
               </div>
               {b.files.map((f) => (
-                <div key={f.path} className="row">
-                  <FileText />
-                  <div className="grow">
-                    <code>{f.path}</code>
+                <div key={f.path} className="row wrap">
+                  <FileText style={{ color: "var(--muted)" }} />
+                  <div className="grow min-w-0">
+                    <code className="block truncate">{f.path}</code>
                     <p>
-                      {f.action} · {f.state} {f.observed}{" "}
-                      {f.safety_point &&
-                        " · Safety " + f.safety_point.slice(0, 8)}
+                      {f.action} · {f.state}
+                      {f.observed ? ` · ${f.observed}` : ""}
+                      {f.safety_point
+                        ? ` · Safety ${f.safety_point.slice(0, 8)}`
+                        : ""}
                     </p>
                   </div>
                   {options.some((x) => x.id === f.safety_point) ? (
                     <Button
+                      className="sm"
                       onClick={() => {
                         selectPoint(f.safety_point!);
                         compare("");
                         select([]);
-                        switchTab("Snapshots");
+                        switchTab("Checkpoints");
                       }}
                     >
                       <Undo2 />
                       Review safety copy
                     </Button>
                   ) : (
-                    <small>No stored prior content</small>
+                    <small className="muted">No stored prior content</small>
                   )}
                 </div>
               ))}
-              <details>
-                <summary>Technical details</summary>
+              <details className="pad">
+                <summary>Advanced details</summary>
                 <Json value={b} />
               </details>
             </section>
           ))}
         </div>
       )}
+
       {plan && (
         <ReviewPlan plan={plan} close={() => review(undefined)} apply={run} />
       )}
       {result != null && (
         <Modal title="Recovery results" close={() => show(undefined)}>
           {(result as Batch).files.map((f) => (
-            <RowResult key={f.path} file={f} />
+            <div className="row" key={f.path}>
+              <code className="grow truncate">{f.path}</code>
+              <StatusIndicator
+                tone={f.applied ? "good" : "neutral"}
+                label={f.applied ? "Applied" : f.action}
+                icon={!!f.applied}
+              />
+            </div>
           ))}
-          <Button
-            onClick={() => {
-              show(undefined);
-              switchTab("Journal");
-            }}
-          >
-            View journal
-          </Button>
-          <details>
+          <div className="actions">
+            <Button
+              variant="primary"
+              onClick={() => {
+                show(undefined);
+                switchTab("Journal");
+              }}
+            >
+              View journal
+            </Button>
+          </div>
+          <details className="mt-2">
             <summary>Technical details</summary>
             <Json value={result} />
           </details>
         </Modal>
       )}
     </>
-  );
-}
-type Batch = {
-  id: string;
-  started_ms: number;
-  state: string;
-  files: {
-    path: string;
-    state: string;
-    action: string;
-    observed?: string;
-    safety_point?: string;
-    applied?: boolean;
-  }[];
-};
-function RowResult({ file: f }: { file: Batch["files"][number] }) {
-  return (
-    <div className="row">
-      <code className="grow">{f.path}</code>
-      <span className="badge">{f.applied ? "Applied" : f.action}</span>
-    </div>
   );
 }

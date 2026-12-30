@@ -32,6 +32,7 @@ import {
   ShieldCheck,
   Bot,
   History,
+  GitBranch,
   Workflow,
   ChartNoAxesColumn,
   BookOpen,
@@ -75,6 +76,7 @@ const pages = [
   ["flight", "Flight Recorder", AudioLines, lazy(() => import("./Flight"))],
   ["guardian", "Guardian", ShieldCheck, lazy(() => import("./Guardian"))],
   ["recovery", "Recovery", History, lazy(() => import("./Recovery"))],
+  ["git", "Git", GitBranch, lazy(() => import("./Git"))],
   ["mcp", "MCP Manager", Workflow, lazy(() => import("./MCP"))],
   [
     "analytics",
@@ -496,6 +498,7 @@ export default function App() {
               "flight",
               "guardian",
               "recovery",
+              "git",
               "mcp",
               "capsules",
             ].includes(route) && (
@@ -555,7 +558,14 @@ export default function App() {
               <Button onClick={() => query.refetch()}>Retry</Button>
             )}
             {props && (
-              <Suspense fallback={<p role="status">Loading workspace…</p>}>
+              <Suspense
+                fallback={
+                  <div className="workspaceLoader" role="status">
+                    <span className="loaderSpinner" />
+                    <span>Loading workspace…</span>
+                  </div>
+                }
+              >
                 <WorkspaceBoundary key={route + (session?.id ?? root)}>
                   <div className="page">
                     {!session &&

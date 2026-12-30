@@ -257,7 +257,7 @@ it("requires independent authorization for replacement and parent creation", asy
     />,
   );
   const restore = screen.getByText("Restore selected files");
-  expect(screen.getByText(/Conflict/)).toBeTruthy();
+  expect(screen.getAllByText(/Conflict/).length).toBeGreaterThan(0);
   fireEvent.click(restore);
   fireEvent.click(screen.getByLabelText(/I reviewed/));
   fireEvent.click(restore);
@@ -359,7 +359,7 @@ it("refreshes the Guardian contract and report and validates edits before evalua
 it("opens a safety copy from the journal without starting a restore", async () => {
   renderShell();
   fireEvent.click(await screen.findByRole("link", { name: "Recovery" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Journal" }));
+  fireEvent.click(await screen.findByRole("tab", { name: "Journal" }));
   fireEvent.click(await screen.findByText("Review safety copy"));
   expect(screen.getByText("Preview rollback")).toBeTruthy();
   expect(

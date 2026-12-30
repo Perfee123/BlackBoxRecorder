@@ -1,16 +1,21 @@
+import { useState } from "react";
 import {
   ReactFlow,
   Position,
   Handle,
   Background,
+  Controls,
   type NodeProps,
   type Node,
   type Edge,
 } from "@xyflow/react";
-import { Bot, Server, Workflow, Wrench } from "lucide-react";
+import { Bot, Server, Workflow, Wrench, Maximize2 } from "lucide-react";
+import { Button, Modal } from "./ui";
 import "@xyflow/react/dist/style.css";
+
 type Kind = "client" | "server" | "gateway" | "tool";
 type Entity = Node<{ name: string; kind: Kind; status: string }, "entity">;
+
 function EntityNode({ data: { name, kind, status } }: NodeProps<Entity>) {
   const I = { client: Bot, server: Server, gateway: Workflow, tool: Wrench }[
     kind
@@ -27,7 +32,9 @@ function EntityNode({ data: { name, kind, status } }: NodeProps<Entity>) {
     </div>
   );
 }
+
 const types = { entity: EntityNode };
+
 export default function Topology({
   server,
   clients,
@@ -45,6 +52,13 @@ export default function Topology({
   transport: string;
   listener: boolean;
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const [selectedNode, setSelectedNode] = useState<{
+    name: string;
+    kind: Kind;
+    status: string;
+  } | null>(null);
+
   const nodes: Entity[] = [],
     edges: Edge[] = [];
   function node(
@@ -58,7 +72,7 @@ export default function Topology({
     nodes.push({
       type: "entity",
       id,
-      position: { x: x * 216, y },
+      position: { x: x * 224, y },
       data: { name, status, kind },
     });
   }
@@ -97,7 +111,7 @@ export default function Topology({
       c,
       "Reported client",
       0,
-      (i - (Math.min(6, clients.length) - 1) / 2) * 72,
+      (i - (Math.min(6, clients.length) - 1) / 2) * 76,
     );
     edge("c" + i, "gateway");
   });
@@ -108,29 +122,66 @@ export default function Topology({
       t,
       active.includes(t) ? "In flight" : "MCP tool",
       3,
-      (i - (Math.min(6, tools.length) - 1) / 2) * 72,
+      (i - (Math.min(6, tools.length) - 1) / 2) * 76,
     );
     edge("server", "t" + i, active.includes(t));
   });
+
+  const graph = (interactive: boolean) => (
+    <ReactFlow<Entity>
+      nodeTypes={types}
+      key={JSON.stringify([server, clients, tools, linked, interactive])}
+      nodes={nodes}
+      edges={edges}
+      fitView
+      fitViewOptions={{ padding: 0.16, maxZoom: 1.1 }}
+      nodesConnectable={false}
+      nodesDraggable={false}
+      elementsSelectable={interactive}
+      panOnDrag={interactive}
+      zoomOnPinch={interactive}
+      zoomOnDoubleClick={interactive}
+      zoomOnScroll={interactive}
+      onNodeClick={(_, n) => setSelectedNode(n.data)}
+    >
+      <Background color="var(--line)" gap={17} size={1.25} />
+      {interactive && <Controls showInteractive={false} />}
+    </ReactFlow>
+  );
+
   return (
-    <div className="network" style={{ height: Math.max(146, count * 64 + 28) }}>
-      <ReactFlow<Entity>
-        nodeTypes={types}
-        key={JSON.stringify([server, clients, tools, linked])}
-        nodes={nodes}
-        edges={edges}
-        fitView
-        fitViewOptions={{ padding: 0.13, maxZoom: 1.1 }}
-        nodesConnectable={false}
-        nodesDraggable={false}
-        elementsSelectable={false}
-        panOnDrag={false}
-        zoomOnPinch={false}
-        zoomOnDoubleClick={false}
-        zoomOnScroll={false}
+    <div>
+      <div className="bar mb-2">
+        <small className="grow muted">
+          Observed topology · Dashed motion indicates pending calls only.
+        </small>
+        <Button className="sm" variant="ghost" onClick={() => setExpanded(true)}>
+          <Maximize2 />
+          Expand graph
+        </Button>
+      </div>
+      <div
+        className="network"
+        style={{ height: Math.max(160, count * 64 + 30) }}
       >
-        <Background color="var(--line)" gap={17} size={1.25} />
-      </ReactFlow>
+        {graph(false)}
+      </div>
+      {expanded && (
+        <Modal
+          xl
+          title={`MCP topology · ${server}`}
+          close={() => setExpanded(false)}
+        >
+          <div className="networkExpanded">{graph(true)}</div>
+          {selectedNode && (
+            <div className="infoNote mt-3">
+              <strong className="capitalize">{selectedNode.kind}:</strong>
+              <code className="mono">{selectedNode.name}</code>
+              <span>· {selectedNode.status}</span>
+            </div>
+          )}
+        </Modal>
+      )}
     </div>
   );
 }

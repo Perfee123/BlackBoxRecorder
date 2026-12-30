@@ -1,7 +1,5 @@
 import { useState } from "react";
 import {
-  Bot,
-  Terminal,
   Plug,
   ChevronRight,
   Activity,
@@ -9,9 +7,11 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import {
+  AgentIcon,
   Button,
   Header,
   Status,
+  StatusIndicator,
   Row,
   Refresh,
   CopyButton,
@@ -164,27 +164,32 @@ export default function Agents({ home, root, session: s, record }: PageProps) {
                   show("");
                 }}
               >
-                {a.adapter === "generic" ? <Terminal /> : <Bot />}{" "}
-                {clientName(a.adapter)}
+                <AgentIcon client={a.adapter} />
+                <span className="truncate">{clientName(a.adapter)}</span>
                 {a.launcher && <Check className="ml-auto good" />}
               </button>
             ))}
           </div>
           <section className="min-w-0 grow stack self-start">
             <div className="bar wrap">
+              <AgentIcon client={c.adapter} />
               <h2 className="grow mb-0" style={{ fontSize: 16 }}>
                 {clientName(c.adapter)}
               </h2>
-              <span className={"badge" + (c.launcher ? " good" : "")}>
-                {generic
-                  ? "Built in"
-                  : c.launcher
-                    ? "Launcher detected"
-                    : "Launcher not found"}
-              </span>
+              <StatusIndicator
+                tone={c.launcher || generic ? "good" : "neutral"}
+                label={
+                  generic
+                    ? "Built in"
+                    : c.launcher
+                      ? "Installed"
+                      : "Not detected"
+                }
+                icon={!!c.launcher || generic}
+              />
               <Button variant="primary" onClick={() => open(true)}>
                 <Plug />
-                Set up
+                Configure
               </Button>
             </div>
             <div className="panel">

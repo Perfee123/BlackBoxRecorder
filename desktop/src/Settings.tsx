@@ -49,6 +49,7 @@ export default function Settings({ home, session, roots, open }: PageProps) {
     p = usePrefs(),
     set = p.set;
   const [ask, confirm] = useState(false),
+    [askReset, setAskReset] = useState(false),
     [details, inspect] = useState<unknown>();
   const storage = useData<Usage>("usage"),
     d = storage.data;
@@ -368,7 +369,7 @@ export default function Settings({ home, session, roots, open }: PageProps) {
                         <i />
                         <i />
                       </span>
-                      {theme}
+                      {theme[0].toUpperCase() + theme.slice(1)}
                     </button>
                   ))}
                 </div>
@@ -380,7 +381,7 @@ export default function Settings({ home, session, roots, open }: PageProps) {
                         key={density}
                         onClick={() => set({ density })}
                       >
-                        {density}
+                        {density[0].toUpperCase() + density.slice(1)}
                       </button>
                     ))}
                   </div>
@@ -424,7 +425,7 @@ export default function Settings({ home, session, roots, open }: PageProps) {
                         key={sz}
                         onClick={() => set({ fontSize: sz })}
                       >
-                        {sz}
+                        {sz[0].toUpperCase() + sz.slice(1)}
                       </button>
                     ))}
                   </div>
@@ -437,7 +438,7 @@ export default function Settings({ home, session, roots, open }: PageProps) {
                         key={sz}
                         onClick={() => set({ codeSize: sz })}
                       >
-                        {sz}
+                        {sz[0].toUpperCase() + sz.slice(1)}
                       </button>
                     ))}
                   </div>
@@ -480,16 +481,6 @@ export default function Settings({ home, session, roots, open }: PageProps) {
                     value={p.checkpointContents}
                     set={(checkpointContents) => set({ checkpointContents })}
                   />
-                </Row>
-                <Row label="Default comparison">
-                  <Choice
-                    aria-label="Default comparison"
-                    value={Number(p.diffMode)}
-                    onChange={(e) => set({ diffMode: e.target.value === "1" })}
-                  >
-                    <option value="0">Side by side</option>
-                    <option value="1">Unified diff</option>
-                  </Choice>
                 </Row>
                 <Row
                   label="Hide unchanged files by default"
@@ -573,7 +564,9 @@ export default function Settings({ home, session, roots, open }: PageProps) {
                   >
                     <option value="">All severities</option>
                     {["high", "warning", "info", "unrated"].map((k) => (
-                      <option key={k}>{k}</option>
+                      <option key={k} value={k}>
+                        {k[0].toUpperCase() + k.slice(1)}
+                      </option>
                     ))}
                   </Choice>
                 </Row>
@@ -668,7 +661,7 @@ export default function Settings({ home, session, roots, open }: PageProps) {
                   }
                 >
                   {!home.protected && (
-                    <Button onClick={() => confirm(true)}>Migrate…</Button>
+                    <Button onClick={() => confirm(true)}>Migrate</Button>
                   )}
                 </Row>
                 <Row label="Local storage" hint={home.directory} />
@@ -732,22 +725,27 @@ export default function Settings({ home, session, roots, open }: PageProps) {
               <>
                 <Row
                   label="Diagnostics"
-                  hint="Check database integrity and Git availability."
+                  hint="Check database integrity, WAL status, and Git availability."
                 >
                   <Button onClick={() => act("doctor", {}, undefined, inspect)}>
                     Run check
                   </Button>
                 </Row>
                 <Row
+                  label="Data &amp; logs folder"
+                  hint={home.directory}
+                >
+                  <Button onClick={() => act("openLogs")}>
+                    Open folder
+                  </Button>
+                </Row>
+                <Row
                   label="Reset preferences"
-                  hint="Restores default appearance, layout, and notification settings. Recordings are untouched."
+                  hint="Restores default appearance, layout, and notification settings. Recordings and projects are untouched."
                 >
                   <Button
                     variant="danger"
-                    onClick={() => {
-                      localStorage.removeItem("bbr.preferences.v1");
-                      window.location.reload();
-                    }}
+                    onClick={() => setAskReset(true)}
                   >
                     Reset defaults
                   </Button>
@@ -759,6 +757,30 @@ export default function Settings({ home, session, roots, open }: PageProps) {
           </div>
         </section>
       </div>
+      {askReset && (
+        <Modal
+          title="Reset all preferences?"
+          close={() => setAskReset(false)}
+        >
+          <p className="mb-3">
+            Resets appearance, layout, shortcuts, and notification settings to
+            their defaults. Your projects, recordings, checkpoints, and memory
+            notes will NOT be deleted.
+          </p>
+          <div className="actions">
+            <Button onClick={() => setAskReset(false)}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                localStorage.removeItem("bbr.preferences.v1");
+                window.location.reload();
+              }}
+            >
+              Reset preferences
+            </Button>
+          </div>
+        </Modal>
+      )}
       {ask && (
         <Modal
           title="Encrypt sensitive recordings?"

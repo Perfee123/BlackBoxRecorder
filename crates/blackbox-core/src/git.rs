@@ -179,3 +179,164 @@ async fn numstat(root: &Path, staged: bool, excludes: &[String]) -> Result<Vec<V
     }
     Ok(changes)
 }
+
+fn parse_github_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches(".git");
+    if let Some(rest) = trimmed.strip_prefix("https://github.com/") {
+        let mut parts = rest.split('/');
+        let owner = parts.next()?;
+        let repo = parts.next()?;
+        if !owner.is_empty() && !repo.is_empty() && parts.next().is_none() {
+            return Some(format!("https://github.com/{owner}/{repo}"));
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("git@github.com:") {
+        let mut parts = rest.split('/');
+        let owner = parts.next()?;
+        let repo = parts.next()?;
+        if !owner.is_empty() && !repo.is_empty() && parts.next().is_none() {
+            return Some(format!("https://github.com/{owner}/{repo}"));
+        }
+    }
+    None
+}
+
+/// Read-only repository overview for the desktop Git workspace.
+pub async fn overview(root: &Path) -> Result<Value> {
+    if !root.exists() {
+        return Ok(json!({"available": false, "reason": "Project directory not found on disk"}));
+    }
+    if let Some(reason) = local_config(root).await? {
+        return Ok(json!({"available": false, "reason": reason}));
+    }
+    let (head, branch) = read_refs(root).await.unwrap_or((None, None));
+    let detached = branch.is_none() && head.is_some();
+
+    let mut changes = vec![];
+    if let Ok((true, output)) = run(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--ignore-submodules=all",
+        ],
+    )
+    .await
+    {
+        for line in output.split(|&c| c == 0).filter(|s| s.len() >= 4) {
+            if let Ok(path) = std::str::from_utf8(&line[3..]) {
+                let idx = char::from(line[0]);
+                let wt = char::from(line[1]);
+                let status = if idx == '?' && wt == '?' {
+                    "untracked"
+                } else if idx == 'A' || wt == 'A' {
+                    "added"
+                } else if idx == 'D' || wt == 'D' {
+                    "deleted"
+                } else {
+                    "modified"
+                };
+                changes.push(json!({
+                    "path": path,
+                    "index": idx.to_string(),
+                    "worktree": wt.to_string(),
+                    "status": status,
+                }));
+            }
+        }
+    }
+
+    let mut commits = vec![];
+    if let Ok((true, log)) = run(
+        root,
+        &[
+            "log",
+            "-n",
+            "25",
+            "--format=%H%x1f%h%x1f%s%x1f%an%x1f%at%x1e",
+        ],
+    )
+    .await
+    {
+        for rec in String::from_utf8_lossy(&log).split('\x1e') {
+            let rec = rec.trim();
+            if rec.is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = rec.split('\x1f').collect();
+            if parts.len() >= 5 {
+                commits.push(json!({
+                    "hash": parts[0],
+                    "short": parts[1],
+                    "subject": parts[2],
+                    "author": parts[3],
+                    "at_ms": parts[4].parse::<i64>().unwrap_or(0) * 1000,
+                }));
+            }
+        }
+    }
+
+    let mut branches = vec![];
+    if let Ok((true, out)) = run(
+        root,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:short)%x1f%(objectname:short)%x1f%(committerdate:unix)%x1f%(HEAD)",
+            "refs/heads",
+        ],
+    )
+    .await
+    {
+        for line in String::from_utf8_lossy(&out).lines() {
+            let parts: Vec<&str> = line.split('\x1f').collect();
+            if parts.len() >= 4 {
+                branches.push(json!({
+                    "name": parts[0],
+                    "commit": parts[1],
+                    "at_ms": parts[2].parse::<i64>().unwrap_or(0) * 1000,
+                    "current": parts[3].trim() == "*",
+                }));
+            }
+        }
+    }
+
+    let mut remotes = vec![];
+    let mut github_url: Option<String> = None;
+    if let Ok((true, out)) = run(root, &["remote", "-v"]).await {
+        let mut seen = std::collections::BTreeSet::new();
+        for line in String::from_utf8_lossy(&out).lines() {
+            let mut cols = line.split_whitespace();
+            let Some(name) = cols.next() else { continue };
+            let Some(url) = cols.next() else { continue };
+            if !seen.insert(name.to_owned()) {
+                continue;
+            }
+            let gh = parse_github_url(url);
+            if github_url.is_none() && (name == "origin" || gh.is_some()) {
+                github_url = gh.clone();
+            }
+            remotes.push(json!({
+                "name": name,
+                "url": url,
+                "github": gh,
+            }));
+        }
+    }
+
+    Ok(json!({
+        "available": true,
+        "root": root,
+        "head": head,
+        "branch": branch,
+        "detached": detached,
+        "changes": changes,
+        "commits": commits,
+        "branches": branches,
+        "remotes": remotes,
+        "github_url": github_url,
+    }))
+}

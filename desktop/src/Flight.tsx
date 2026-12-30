@@ -19,11 +19,22 @@ import {
   Camera,
   Bot,
   HardDrive,
+  SlidersHorizontal,
+  X,
+  Columns3,
+  ArrowUpDown,
 } from "lucide-react";
-import { CopyButton, Refresh, Choice, clientName } from "./ui";
+import {
+  AgentIcon,
+  CopyButton,
+  Pagination,
+  Refresh,
+  StatusIndicator,
+  clientName,
+} from "./ui";
 import { useState, useEffect, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ContextMenu as Context } from "radix-ui";
+import { ContextMenu as Context, Popover } from "radix-ui";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Button,
@@ -70,9 +81,22 @@ function sourceDisplay(source: string) {
     const adapter = source.replace(/_reported$/, "");
     return clientName(adapter);
   }
-  if (source === "filesystem") return "Filesystem (unknown writer)";
+  if (source === "filesystem") return "Filesystem";
   if (source === "mcp_gateway") return "MCP gateway";
+  if (source === "verification") return "Verification";
+  if (source === "guardian") return "Guardian";
+  if (source === "recorder") return "Recorder";
   return source.replaceAll("_", " ");
+}
+
+function sourceTooltip(source: string) {
+  if (source === "filesystem")
+    return "Observed on disk. Writer identity is unavailable — not attributed to the selected agent.";
+  if (source.endsWith("_reported"))
+    return "Reported by client integration. Writer identity is self-reported.";
+  if (source === "mcp_gateway")
+    return "Observed directly on the routed MCP transport.";
+  return attribution(source);
 }
 
 function eventTitle(kind: string) {
@@ -90,6 +114,26 @@ function eventTitle(kind: string) {
 }
 
 type EventPage = { rows: EventRow[]; total: number; anchor: number };
+type FilterState = {
+  categories: string[];
+  sources: string[];
+  statuses: string[];
+  severities: string[];
+  path: string;
+  failures_only: boolean;
+  has_snapshot: boolean;
+};
+
+const emptyFilters: FilterState = {
+  categories: [],
+  sources: [],
+  statuses: [],
+  severities: [],
+  path: "",
+  failures_only: false,
+  has_snapshot: false,
+};
+
 const noEvents: EventRow[] = [];
 const icons = {
   recovery: RotateCcw,
@@ -102,15 +146,28 @@ const icons = {
   agent: Bot,
 };
 
-const filterChips = [
-  ["", "All"],
+const categoryOptions = [
   ["file", "Files"],
   ["checkpoint", "Checkpoints"],
   ["verification", "Checks"],
   ["guardian", "Guardian"],
   ["mcp", "MCP"],
   ["agent", "Agents"],
-  ["failure", "Failures"],
+  ["git", "Git"],
+  ["recovery", "Recovery"],
+] as const;
+
+const statusOptions = ["passed", "failed", "ok", "timeout", "denied", "stopped"] as const;
+const severityOptions = ["high", "error", "warning", "info"] as const;
+const sourceOptions = [
+  ["filesystem", "Filesystem"],
+  ["verification", "Verification"],
+  ["guardian", "Guardian"],
+  ["mcp_gateway", "MCP gateway"],
+  ["recorder", "Recorder"],
+  ["claude_reported", "Claude Code"],
+  ["codex_reported", "Codex"],
+  ["cursor_reported", "Cursor"],
 ] as const;
 
 export function subscribe(sid: string) {
@@ -145,78 +202,132 @@ function eventResource(e: EventRow) {
   return "";
 }
 
-function eventResult(e: EventRow): { label: string; cls: string } | null {
+function eventResult(
+  e: EventRow,
+): { label: string; tone: "good" | "bad" | "amber" | "neutral" | "na"; icon: boolean } | null {
   const m = e.metadata ?? {};
   if (typeof m.status === "string") {
     const s = m.status;
-    if (s === "passed" || s === "ok") return { label: s, cls: "good" };
-    if (/fail|error|timeout|denied/.test(s)) return { label: s, cls: "bad" };
-    return { label: s, cls: "" };
+    if (s === "passed" || s === "ok")
+      return { label: s === "passed" ? "Passed" : "OK", tone: "good", icon: true };
+    if (/fail|error|timeout|denied/.test(s)) {
+      const label = s.replaceAll("_", " ");
+      return { label: label[0].toUpperCase() + label.slice(1), tone: "bad", icon: true };
+    }
+    if (s === "stopped") return { label: "Stopped", tone: "neutral", icon: false };
+    return { label: s[0].toUpperCase() + s.slice(1), tone: "neutral", icon: false };
   }
   if (typeof m.severity === "string") {
     const sev = m.severity;
-    if (sev === "error") return { label: sev, cls: "bad" };
-    if (sev === "high" || sev === "warning") return { label: sev, cls: "amber" };
-    return { label: sev, cls: "" };
+    if (sev === "error") return { label: "Error", tone: "bad", icon: true };
+    if (sev === "high" || sev === "warning")
+      return {
+        label: sev === "high" ? "High warning" : "Warning",
+        tone: "amber",
+        icon: true,
+      };
+    return { label: "Info", tone: "neutral", icon: false };
   }
   if (e.kind === "checkpoint.created")
     return {
-      label: m.snapshot ? "snapshot" : "hashes",
-      cls: m.snapshot ? "good" : "",
+      label: m.snapshot ? "Snapshot" : "Hashes only",
+      tone: m.snapshot ? "good" : "neutral",
+      icon: false,
     };
+  if (e.kind === "session.started")
+    return { label: "Recorded", tone: "neutral", icon: false };
+  if (e.kind === "session.ended")
+    return { label: "Stopped", tone: "neutral", icon: false };
   return null;
+}
+
+function toggleItem(list: string[], val: string) {
+  return list.includes(val) ? list.filter((x) => x !== val) : [...list, val];
 }
 
 export default function Flight({ session }: PageProps) {
   const s = session!,
     sid = s.id;
   const [params] = useSearchParams();
+  const initialCat = params.get("category") ?? "";
   const [range, windowFilter] = useState(
     params.has("from")
       ? [Number(params.get("from")), Number(params.get("through"))]
       : undefined,
   );
-  const [category, filter] = useState(params.get("category") ?? "");
   const [text, searchText] = useState(params.get("search") ?? ""),
     [search, find] = useState(text);
-  const [paused, pause] = useState(false),
-    [stack, page] = useState<number[]>([]);
+  const [applied, setApplied] = useState<FilterState>(() => ({
+    ...emptyFilters,
+    ...(initialCat && categoryOptions.some(([k]) => k === initialCat)
+      ? { categories: [initialCat] }
+      : {}),
+    ...(initialCat === "failure" ? { failures_only: true } : {}),
+  }));
+  const [customCategory, setCustomCategory] = useState(
+    initialCat &&
+      initialCat !== "failure" &&
+      !categoryOptions.some(([k]) => k === initialCat)
+      ? initialCat
+      : "",
+  );
+  const [draft, setDraft] = useState<FilterState>(applied);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [sort, setSort] = useState<"desc" | "asc">("desc");
+  const [paused, pause] = useState(false);
+  const [pageNum, setPageNum] = useState(1);
   const [picked, pick] = useState<EventRow>();
   const nav = useNavigate();
   const [exporting, showExport] = useState(false);
-  const { auto, pageSize: limit, set } = usePrefs();
+  const {
+    auto,
+    pageSize: limit,
+    flightDensity,
+    flightColumns,
+    set,
+  } = usePrefs();
   const [anchor, setAnchor] = useState(0);
-  const before = stack.at(-1) ?? 0;
+
+  const offset = (pageNum - 1) * limit;
   const args = {
     sid,
-    before,
+    before: 0,
     range,
     search,
-    category,
+    category: customCategory,
     limit,
-    anchor: before || !auto ? anchor : 0,
+    anchor: pageNum > 1 || !auto ? anchor : 0,
+    filters: {
+      ...applied,
+      offset,
+      sort,
+    },
   };
+
   const live =
     auto &&
-    !before &&
+    pageNum === 1 &&
+    sort === "desc" &&
     !paused &&
     !picked &&
     !exporting &&
     s.status === "running";
+
   const query = useData<EventPage>("timeline", args, !paused);
   const events = query.data?.rows ?? noEvents;
   const ref = useRef<HTMLDivElement>(null);
+  const rowHeight = flightDensity === "compact" ? 34 : 44;
   const rows = useVirtualizer({
     count: events.length,
     getScrollElement: () => ref.current,
-    estimateSize: () => 44,
+    estimateSize: () => rowHeight,
     overscan: 12,
   });
 
   useEffect(() => {
     const t = setTimeout(() => {
       find(text);
-      page([]);
+      setPageNum(1);
     }, 200);
     return () => clearTimeout(t);
   }, [text]);
@@ -227,21 +338,114 @@ export default function Flight({ session }: PageProps) {
 
   useEffect(() => {
     pick(undefined);
-  }, [search, category, before, range]);
+  }, [search, applied, customCategory, pageNum, range, sort]);
 
-  const last = useRef(0);
   useEffect(() => {
-    const el = ref.current;
-    if (el && events[0]) {
-      const offset = events.findIndex((e) => e.id === last.current);
-      if (auto || offset < 0) el.scrollTop = 0;
-      else if (offset > 0) el.scrollTop += offset * 44;
-      last.current = events[0].id;
-    }
-  }, [events, auto]);
+    if (ref.current) ref.current.scrollTop = 0;
+  }, [pageNum, sort, applied]);
 
-  const customSource =
-    category && !filterChips.some(([k]) => k === category);
+  const activeChips: { label: string; remove: () => void }[] = [];
+  if (customCategory) {
+    activeChips.push({
+      label: `Source: ${customCategory.replaceAll("_", " ")}`,
+      remove: () => {
+        setCustomCategory("");
+        setPageNum(1);
+      },
+    });
+  }
+  for (const c of applied.categories) {
+    activeChips.push({
+      label: `Category: ${c}`,
+      remove: () => {
+        setApplied((prev) => ({ ...prev, categories: toggleItem(prev.categories, c) }));
+        setPageNum(1);
+      },
+    });
+  }
+  for (const src of applied.sources) {
+    activeChips.push({
+      label: `Source: ${sourceDisplay(src)}`,
+      remove: () => {
+        setApplied((prev) => ({ ...prev, sources: toggleItem(prev.sources, src) }));
+        setPageNum(1);
+      },
+    });
+  }
+  for (const st of applied.statuses) {
+    activeChips.push({
+      label: `Status: ${st}`,
+      remove: () => {
+        setApplied((prev) => ({ ...prev, statuses: toggleItem(prev.statuses, st) }));
+        setPageNum(1);
+      },
+    });
+  }
+  for (const sev of applied.severities) {
+    activeChips.push({
+      label: `Severity: ${sev}`,
+      remove: () => {
+        setApplied((prev) => ({ ...prev, severities: toggleItem(prev.severities, sev) }));
+        setPageNum(1);
+      },
+    });
+  }
+  if (applied.path.trim()) {
+    activeChips.push({
+      label: `Path: ${applied.path.trim()}`,
+      remove: () => {
+        setApplied((prev) => ({ ...prev, path: "" }));
+        setPageNum(1);
+      },
+    });
+  }
+  if (applied.failures_only) {
+    activeChips.push({
+      label: "Failures only",
+      remove: () => {
+        setApplied((prev) => ({ ...prev, failures_only: false }));
+        setPageNum(1);
+      },
+    });
+  }
+  if (applied.has_snapshot) {
+    activeChips.push({
+      label: "Has snapshot",
+      remove: () => {
+        setApplied((prev) => ({ ...prev, has_snapshot: false }));
+        setPageNum(1);
+      },
+    });
+  }
+  if (range) {
+    activeChips.push({
+      label: `${time(range[0])} – ${time(range[1])}`,
+      remove: () => {
+        windowFilter(undefined);
+        setPageNum(1);
+      },
+    });
+  }
+
+  const colTemplate = [
+    flightColumns.time ? "96px" : "",
+    flightColumns.event ? "minmax(160px, 1.1fr)" : "",
+    flightColumns.resource ? "minmax(140px, 1.4fr)" : "",
+    flightColumns.source ? "148px" : "",
+    flightColumns.result ? "118px" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const clearAllFilters = () => {
+    searchText("");
+    find("");
+    setApplied(emptyFilters);
+    setDraft(emptyFilters);
+    setCustomCategory("");
+    windowFilter(undefined);
+    setPageNum(1);
+  };
 
   return (
     <>
@@ -253,20 +457,15 @@ export default function Flight({ session }: PageProps) {
             : paused
               ? "Display paused — recorder keeps running"
               : s.status === "running"
-                ? "Viewing earlier events"
+                ? "Viewing recorded events"
                 : date(s.started_ms) + " · " + s.status
         }
       >
-        {live && (
-          <span className="badge good">
-            <span className="sessionDot live" />
-            Live
-          </span>
-        )}
+        {live && <StatusIndicator tone="good" label="Live" />}
         <Refresh
           busy={query.isFetching || paused}
           run={async () => {
-            page([]);
+            setPageNum(1);
             setAnchor(0);
             await cache.invalidateQueries({ queryKey: ["timeline"] });
           }}
@@ -279,7 +478,7 @@ export default function Flight({ session }: PageProps) {
                 value={auto}
                 set={(auto) => {
                   setAnchor(query.data?.anchor ?? 0);
-                  if (auto) page([]);
+                  if (auto) setPageNum(1);
                   set({ auto });
                 }}
               />
@@ -297,7 +496,7 @@ export default function Flight({ session }: PageProps) {
         </Button>
       </Header>
 
-      <div className="bar wrap mb-2">
+      <div className="bar wrap mb-2" style={{ gap: 8 }}>
         <input
           className="grow"
           style={{ minWidth: 220 }}
@@ -308,93 +507,339 @@ export default function Flight({ session }: PageProps) {
           value={text}
           onChange={(e) => searchText(e.target.value)}
         />
-        {customSource && (
-          <Button
-            className="sm"
-            onClick={() => {
-              page([]);
-              filter("");
-            }}
-          >
-            {category.replaceAll("_", " ")} ×
-          </Button>
-        )}
-        {range && (
-          <Button
-            className="sm"
-            onClick={() => {
-              page([]);
-              windowFilter(undefined);
-            }}
-          >
-            {time(range[0])} – {time(range[1])} · Clear ×
-          </Button>
-        )}
+
+        <Popover.Root
+          open={filterOpen}
+          onOpenChange={(open) => {
+            if (open) setDraft(applied);
+            setFilterOpen(open);
+          }}
+        >
+          <Popover.Trigger asChild>
+            <Button disabled={paused}>
+              <SlidersHorizontal />
+              Filter
+              {activeChips.length > 0 && (
+                <span className="tabular-nums" style={{ color: "var(--orange)", fontWeight: 600 }}>
+                  {activeChips.length}
+                </span>
+              )}
+            </Button>
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content
+              className="menu filterPopover"
+              align="end"
+              sideOffset={6}
+              collisionPadding={12}
+            >
+              <div className="filterPopoverHead">
+                <span>Filter events</span>
+                <button
+                  type="button"
+                  className="icon"
+                  style={{ width: 24, height: 24 }}
+                  aria-label="Close filters"
+                  onClick={() => setFilterOpen(false)}
+                >
+                  <X />
+                </button>
+              </div>
+              <div className="filterPopoverBody">
+                <div>
+                  <div className="filterGroupTitle">Categories</div>
+                  <div className="filterOptionGrid">
+                    {categoryOptions.map(([key, label]) => (
+                      <button
+                        type="button"
+                        key={key}
+                        className="filterToggleChip"
+                        aria-pressed={draft.categories.includes(key)}
+                        onClick={() =>
+                          setDraft((d) => ({
+                            ...d,
+                            categories: toggleItem(d.categories, key),
+                          }))
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="filterGroupTitle">Agent / Source</div>
+                  <div className="filterOptionGrid">
+                    {sourceOptions.map(([key, label]) => (
+                      <button
+                        type="button"
+                        key={key}
+                        className="filterToggleChip"
+                        aria-pressed={draft.sources.includes(key)}
+                        onClick={() =>
+                          setDraft((d) => ({
+                            ...d,
+                            sources: toggleItem(d.sources, key),
+                          }))
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="filterGroupTitle">Result / Status</div>
+                <div className="filterOptionGrid">
+                  {statusOptions.map((st) => (
+                    <button
+                      type="button"
+                      key={st}
+                      className="filterToggleChip"
+                      aria-pressed={draft.statuses.includes(st)}
+                      onClick={() =>
+                        setDraft((d) => ({
+                          ...d,
+                          statuses: toggleItem(d.statuses, st),
+                        }))
+                      }
+                    >
+                      {st === "ok" ? "OK" : st[0].toUpperCase() + st.slice(1)}
+                    </button>
+                  ))}
+                </div>
+                </div>
+
+                <div>
+                  <div className="filterGroupTitle">Severity</div>
+                  <div className="filterOptionGrid">
+                    {severityOptions.map((sev) => (
+                      <button
+                        type="button"
+                        key={sev}
+                        className="filterToggleChip capitalize"
+                        aria-pressed={draft.severities.includes(sev)}
+                        onClick={() =>
+                          setDraft((d) => ({
+                            ...d,
+                            severities: toggleItem(d.severities, sev),
+                          }))
+                        }
+                      >
+                        {sev}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="filterGroupTitle">File path contains</div>
+                  <input
+                    type="text"
+                    className="w-full"
+                    placeholder="e.g. src/ or config.json"
+                    value={draft.path}
+                    onChange={(e) =>
+                      setDraft((d) => ({ ...d, path: e.target.value }))
+                    }
+                  />
+                </div>
+
+                <div className="bar wrap" style={{ gap: 16 }}>
+                  <label className="bar" style={{ gap: 6, margin: 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={draft.failures_only}
+                      onChange={(e) =>
+                        setDraft((d) => ({
+                          ...d,
+                          failures_only: e.target.checked,
+                        }))
+                      }
+                    />
+                    Failures only
+                  </label>
+                  <label className="bar" style={{ gap: 6, margin: 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={draft.has_snapshot}
+                      onChange={(e) =>
+                        setDraft((d) => ({
+                          ...d,
+                          has_snapshot: e.target.checked,
+                        }))
+                      }
+                    />
+                    Snapshots available
+                  </label>
+                </div>
+              </div>
+              <div className="filterPopoverFoot">
+                <Button
+                  variant="ghost"
+                  className="sm"
+                  onClick={() => {
+                    setDraft(emptyFilters);
+                    setApplied(emptyFilters);
+                    setCustomCategory("");
+                    windowFilter(undefined);
+                    setPageNum(1);
+                    setFilterOpen(false);
+                  }}
+                >
+                  Clear filters
+                </Button>
+                <Button
+                  variant="primary"
+                  className="sm"
+                  onClick={() => {
+                    setApplied(draft);
+                    setPageNum(1);
+                    setAnchor(0);
+                    setFilterOpen(false);
+                  }}
+                >
+                  Apply filters
+                </Button>
+              </div>
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
+
+        <Button
+          disabled={paused}
+          onClick={() => {
+            setSort((prev) => (prev === "desc" ? "asc" : "desc"));
+            setPageNum(1);
+          }}
+          title="Toggle sort order"
+        >
+          <ArrowUpDown />
+          {sort === "desc" ? "Newest first" : "Oldest first"}
+        </Button>
+
+        <Popover.Root>
+          <Popover.Trigger asChild>
+            <Button>
+              <Columns3 />
+              View
+            </Button>
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content
+              className="menu"
+              align="end"
+              sideOffset={6}
+              style={{ width: 220, padding: 10 }}
+            >
+              <div className="filterGroupTitle">Row density</div>
+              <div className="segments mb-3 w-full">
+                {(["comfortable", "compact"] as const).map((d) => (
+                  <button
+                    key={d}
+                    className="grow"
+                    aria-pressed={flightDensity === d}
+                    onClick={() => set({ flightDensity: d })}
+                  >
+                    {d[0].toUpperCase() + d.slice(1)}
+                  </button>
+                ))}
+              </div>
+              <div className="filterGroupTitle">Columns</div>
+              <div style={{ display: "grid", gap: 6 }}>
+                {(
+                  [
+                    ["time", "Time"],
+                    ["event", "Event"],
+                    ["resource", "File / Resource"],
+                    ["source", "Agent / Source"],
+                    ["result", "Result"],
+                  ] as const
+                ).map(([k, label]) => (
+                  <label key={k} className="bar" style={{ gap: 7, margin: 0, fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      checked={flightColumns[k]}
+                      disabled={k === "event"}
+                      onChange={(e) =>
+                        set({
+                          flightColumns: {
+                            ...flightColumns,
+                            [k]: e.target.checked,
+                          },
+                        })
+                      }
+                    />
+                    {label}
+                  </label>
+                ))}
+              </div>
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
       </div>
 
-      <div className="filterChips" role="group" aria-label="Filter by category">
-        {filterChips.map(([key, label]) => (
+      {activeChips.length > 0 && (
+        <div className="bar wrap mb-2" style={{ gap: 6 }}>
+          {activeChips.map((chip) => (
+            <span className="activeChip" key={chip.label}>
+              {chip.label}
+              <button
+                type="button"
+                aria-label={`Remove ${chip.label}`}
+                onClick={chip.remove}
+              >
+                <X style={{ width: 11, height: 11 }} />
+              </button>
+            </span>
+          ))}
           <button
-            key={key || "all"}
-            className="filterChip"
-            disabled={paused}
-            aria-pressed={category === key}
-            onClick={() => {
-              page([]);
-              filter(key);
-            }}
+            type="button"
+            className="link"
+            style={{ height: 24, padding: "0 6px", fontSize: 11.5 }}
+            onClick={clearAllFilters}
           >
-            {label}
+            Clear all
           </button>
-        ))}
-        <span className="grow" />
-        <small className="muted tabular-nums">
-          {query.data
-            ? query.data.total.toLocaleString() +
-              " " +
-              (query.data.total === 1 ? "event" : "events")
-            : ""}
-        </small>
-      </div>
+        </div>
+      )}
 
-      <Status query={query} />
+      <Status query={query} skeletonRows={8} />
 
       {!events.length && !query.isPending && !query.error ? (
         <div className="panel">
           <Empty
             title={
-              search || category || range
+              search || activeChips.length > 0
                 ? "No matching events"
                 : "No events recorded yet"
             }
             description={
-              search || category || range
-                ? "Try clearing your search or category filter to view all session events."
+              search || activeChips.length > 0
+                ? "Try adjusting your search or clearing active filters to see all recorded events."
                 : "File changes, checks, checkpoints, and routed MCP calls will appear here as they are recorded."
             }
           >
-            {(search || category || range) && (
-              <Button
-                onClick={() => {
-                  searchText("");
-                  find("");
-                  filter("");
-                  windowFilter(undefined);
-                }}
-              >
-                Clear filters
-              </Button>
+            {(search || activeChips.length > 0) && (
+              <Button onClick={clearAllFilters}>Clear filters</Button>
             )}
           </Empty>
         </div>
-      ) : (
+      ) : events.length > 0 ? (
         <div className="panel">
-          <div className="eventTableHead">
-            <span>Time</span>
-            <span>Event</span>
-            <span>File / Resource</span>
-            <span>Agent / Source</span>
-            <span style={{ textAlign: "right" }}>Result</span>
+          <div
+            className="eventTableHead"
+            style={{ gridTemplateColumns: colTemplate }}
+          >
+            {flightColumns.time && <span>Time</span>}
+            {flightColumns.event && <span>Event</span>}
+            {flightColumns.resource && <span>File / Resource</span>}
+            {flightColumns.source && <span>Agent / Source</span>}
+            {flightColumns.result && (
+              <span style={{ textAlign: "right" }}>Result</span>
+            )}
           </div>
           <div
             ref={ref}
@@ -415,53 +860,83 @@ export default function Flight({ session }: PageProps) {
                   <Context.Root key={e.id}>
                     <Context.Trigger asChild>
                       <button
-                        style={{ position: "absolute", top: start }}
-                        className={"eventTableRow " + tone(e)}
+                        style={{
+                          position: "absolute",
+                          top: start,
+                          gridTemplateColumns: colTemplate,
+                          height: rowHeight,
+                        }}
+                        className={
+                          "eventTableRow " +
+                          tone(e) +
+                          (flightDensity === "compact" ? " compact" : "")
+                        }
                         data-active={picked?.id === e.id}
                         onClick={() => pick(e)}
                       >
-                        <span className="evTime" title={date(e.at_ms)}>
-                          {time(e.at_ms)}
-                        </span>
-                        <span className="bar min-w-0" style={{ gap: 8 }}>
-                          <span className="evIcon">
-                            <Icon />
+                        {flightColumns.time && (
+                          <span className="evTime" title={date(e.at_ms)}>
+                            {time(e.at_ms)}
                           </span>
-                          <strong className="truncate" title={e.kind}>
-                            {eventTitle(e.kind)}
-                            {m.inferred === true ? " · inferred" : ""}
-                          </strong>
-                        </span>
-                        <span className="evResource truncate" title={res}>
-                          {res || "—"}
-                        </span>
-                        <span className="evSource" title={attribution(e.source)}>
-                          {isAgent ? (
-                            <Bot style={{ width: 13, height: 13 }} />
-                          ) : e.source === "filesystem" ? (
-                            <HardDrive style={{ width: 13, height: 13 }} />
-                          ) : null}
-                          <span className="truncate">
-                            {sourceDisplay(e.source)}
-                          </span>
-                        </span>
-                        <span className="evResult">
-                          {result ? (
-                            <span className={"badge " + result.cls}>
-                              {result.label}
+                        )}
+                        {flightColumns.event && (
+                          <span className="bar min-w-0" style={{ gap: 8 }}>
+                            <span className="evIcon">
+                              <Icon />
                             </span>
-                          ) : (
-                            <span className="muted">—</span>
-                          )}
-                        </span>
+                            <strong className="truncate" title={e.kind}>
+                              {eventTitle(e.kind)}
+                              {m.inferred === true ? " · inferred" : ""}
+                            </strong>
+                          </span>
+                        )}
+                        {flightColumns.resource && (
+                          <span className="evResource truncate" title={res}>
+                            {res || "—"}
+                          </span>
+                        )}
+                        {flightColumns.source && (
+                          <span
+                            className="evSource"
+                            title={sourceTooltip(e.source)}
+                          >
+                            {isAgent ? (
+                              <AgentIcon client={e.source} />
+                            ) : e.source === "filesystem" ? (
+                              <HardDrive style={{ width: 13, height: 13, flexShrink: 0 }} />
+                            ) : null}
+                            <span className="truncate">
+                              {sourceDisplay(e.source)}
+                            </span>
+                          </span>
+                        )}
+                        {flightColumns.result && (
+                          <span className="evResult">
+                            {result ? (
+                              <StatusIndicator
+                                tone={result.tone}
+                                label={result.label}
+                                icon={result.icon}
+                              />
+                            ) : (
+                              <StatusIndicator tone="na" label="—" />
+                            )}
+                          </span>
+                        )}
                       </button>
                     </Context.Trigger>
                     <Context.Portal>
                       <Context.Content className="menu">
-                        <Context.Item onSelect={() => pick(e)}>
+                        <Context.Item
+                          className="option"
+                          onSelect={() => pick(e)}
+                        >
                           Inspect details
                         </Context.Item>
-                        <Context.Item onSelect={() => copy(pretty(e))}>
+                        <Context.Item
+                          className="option"
+                          onSelect={() => copy(pretty(e))}
+                        >
                           Copy event JSON
                         </Context.Item>
                       </Context.Content>
@@ -471,59 +946,29 @@ export default function Flight({ session }: PageProps) {
               })}
             </div>
           </div>
-          <div className="bar pager">
-            <small className="grow ml-1 tabular-nums">
-              {query.data
-                ? String(stack.length * limit + 1) +
-                  "–" +
-                  (stack.length * limit + events.length) +
-                  " of " +
-                  query.data.total.toLocaleString()
-                : ""}
-            </small>
-            <Choice
-              aria-label="Events per page"
-              value={limit}
-              disabled={paused}
-              onChange={(e) => {
-                page([]);
-                set({ pageSize: Number(e.target.value) });
-              }}
-            >
-              {[25, 50, 100, 200].map((n) => (
-                <option key={n} value={n}>
-                  {n} / page
-                </option>
-              ))}
-            </Choice>
-            <Button
-              disabled={paused || !stack.length}
-              onClick={() => page(stack.slice(0, -1))}
-            >
-              Newer
-            </Button>
-            <Button
-              disabled={
-                paused ||
-                !events.length ||
-                (stack.length + 1) * limit >= (query.data?.total ?? 0)
-              }
-              onClick={() => {
-                setAnchor(query.data!.anchor);
-                page([...stack, events.at(-1)!.id]);
-              }}
-            >
-              Older
-            </Button>
-          </div>
+          <Pagination
+            page={pageNum}
+            pageSize={limit}
+            total={query.data?.total ?? 0}
+            disabled={paused}
+            onPage={(next) => {
+              if (next > 1 && query.data?.anchor) setAnchor(query.data.anchor);
+              setPageNum(next);
+            }}
+            onPageSize={(sz) => {
+              setPageNum(1);
+              set({ pageSize: sz });
+            }}
+          />
         </div>
-      )}
+      ) : null}
 
       {picked && (
         <Modal
           title={eventTitle(picked.kind) + " · #" + picked.id}
           close={() => pick(undefined)}
           wide
+          expandable
         >
           <EventDetail
             detail={picked}
@@ -604,6 +1049,7 @@ function EventDetail({
   const Icon = eventIcon(e),
     m = e.metadata ?? {},
     result = eventResult(e);
+  const isGuardian = e.kind.startsWith("guardian.");
   const before =
     typeof m.before === "object" && m.before !== null
       ? (m.before as { size?: number; hash?: string })
@@ -620,15 +1066,18 @@ function EventDetail({
           <Icon />
         </div>
         <div className="grow min-w-0">
-          <div className="bar wrap" style={{ gap: 8 }}>
+          <div className="bar wrap" style={{ gap: 10 }}>
             <strong style={{ fontSize: 15 }}>{eventTitle(e.kind)}</strong>
             {result && (
-              <span className={"badge " + result.cls}>{result.label}</span>
+              <StatusIndicator
+                tone={result.tone}
+                label={result.label}
+                icon={result.icon}
+              />
             )}
           </div>
           <p className="tabular-nums">
-            {new Date(e.at_ms).toLocaleDateString()} · {time(e.at_ms)} · Event #
-            {e.id}
+            {new Date(e.at_ms).toLocaleDateString()} · {time(e.at_ms)}
           </p>
         </div>
         <CopyButton value={pretty(e)} label="Copy JSON" />
@@ -636,19 +1085,11 @@ function EventDetail({
 
       <div className="attributionCard">
         <div className="min-w-0">
-          <div className="bar wrap" style={{ gap: 6 }}>
-            <strong>{attribution(e.source)}</strong>
-            <span className="badge">{sourceDisplay(e.source)}</span>
+          <div className="bar wrap" style={{ gap: 8 }}>
+            <strong>{sourceDisplay(e.source)}</strong>
+            <StatusIndicator tone="neutral" label={attribution(e.source)} />
           </div>
-          <p>
-            {e.source === "filesystem"
-              ? "Observed on disk. Writer identity is unknown — not attributed to the session's selected agent."
-              : e.source === "mcp_gateway"
-                ? "Confirmed directly on the routed MCP transport."
-                : e.source.endsWith("_reported")
-                  ? "Reported by the client integration. Writer identity is unverified."
-                  : "Recorded directly by BlackBox Recorder."}
-          </p>
+          <p>{sourceTooltip(e.source)}</p>
         </div>
         {e.kind.startsWith("checkpoint.") && typeof m.id === "string" && (
           <Button
@@ -661,7 +1102,7 @@ function EventDetail({
             Open checkpoint <ArrowRight />
           </Button>
         )}
-        {e.kind.startsWith("guardian.") && (
+        {isGuardian && (
           <Button
             className="sm"
             onClick={() => {
@@ -674,7 +1115,33 @@ function EventDetail({
         )}
       </div>
 
-      {/* Event-specific summary */}
+      {/* For Guardian events, prioritize finding evidence before any diff */}
+      {isGuardian && (
+        <div className="panel mb-3">
+          <div className="sectionHeader">
+            <ShieldCheck />
+            <span>Guardian finding</span>
+          </div>
+          <div className="pad">
+            <p style={{ color: "var(--text)", fontSize: 13 }}>
+              {String(
+                m.explanation ??
+                  m.message ??
+                  m.code ??
+                  "Policy condition recorded by Guardian.",
+              )}
+            </p>
+            {typeof m.path === "string" && (
+              <p className="path mt-2">Affected path: {m.path}</p>
+            )}
+            <p className="infoNote mt-3">
+              Note: Earlier checkpoint differences on the same file do not imply
+              this Guardian event caused those edits.
+            </p>
+          </div>
+        </div>
+      )}
+
       {e.kind.startsWith("verification.") && (
         <div className="panel mb-3">
           <div className="sectionHeader">
@@ -697,7 +1164,7 @@ function EventDetail({
             {typeof m.duration_ms === "number" && (
               <div>
                 <dt>Duration</dt>
-                <dd>{m.duration_ms} ms</dd>
+                <dd className="tabular-nums">{m.duration_ms} ms</dd>
               </div>
             )}
           </dl>
@@ -726,7 +1193,7 @@ function EventDetail({
             {typeof m.duration_ms === "number" && (
               <div>
                 <dt>Latency</dt>
-                <dd>{m.duration_ms} ms</dd>
+                <dd className="tabular-nums">{m.duration_ms} ms</dd>
               </div>
             )}
             {typeof m.client === "string" && (
@@ -739,28 +1206,11 @@ function EventDetail({
         </div>
       )}
 
-      {e.kind.startsWith("guardian.") && (
-        <div className="panel mb-3">
-          <div className="sectionHeader">
-            <ShieldCheck />
-            <span>Guardian finding</span>
-          </div>
-          <div className="pad">
-            <p style={{ color: "var(--text)", fontSize: 13 }}>
-              {String(m.explanation ?? m.code ?? "Policy rule triggered")}
-            </p>
-            {typeof m.path === "string" && (
-              <p className="path mt-2">Affected path: {m.path}</p>
-            )}
-          </div>
-        </div>
-      )}
-
       {e.kind.startsWith("file.") && (before || after) && (
         <div className="panel mb-3">
           <div className="sectionHeader">
             <FileCode2 />
-            <span>File metadata</span>
+            <span>File summary</span>
           </div>
           <dl className="facts" style={{ margin: 0, borderTop: 0, padding: "0 12px" }}>
             {typeof m.from === "string" && (
@@ -777,8 +1227,8 @@ function EventDetail({
             )}
             {(before?.size != null || after?.size != null) && (
               <div>
-                <dt>Size change</dt>
-                <dd>
+                <dt>Size</dt>
+                <dd className="tabular-nums">
                   {before?.size != null ? bytes(before.size) : "—"} →{" "}
                   {after?.size != null ? bytes(after.size) : "deleted"}
                 </dd>
@@ -788,10 +1238,16 @@ function EventDetail({
         </div>
       )}
 
-      <Related event={e} sid={sid} inspect={inspect} close={close} />
+      <Related
+        event={e}
+        sid={sid}
+        inspect={inspect}
+        close={close}
+        collapseDiff={isGuardian}
+      />
 
       <details className="panel mt-2">
-        <summary>Technical JSON &amp; raw identifiers</summary>
+        <summary>Advanced details</summary>
         <div className="pad" style={{ paddingTop: 0 }}>
           <dl className="facts" style={{ borderTop: 0, marginTop: 4 }}>
             <div>
@@ -825,11 +1281,13 @@ function Related({
   event: e,
   inspect,
   close,
+  collapseDiff = false,
 }: {
   sid: string;
   event: EventRow;
   inspect: (e: EventRow) => void;
   close: () => void;
+  collapseDiff?: boolean;
 }) {
   const path = typeof e.metadata?.path === "string" ? e.metadata.path : "";
   const search = e.request_id || path;
@@ -864,61 +1322,72 @@ function Related({
         ? x.request_id === e.request_id
         : x.metadata?.path === path),
   );
+
+  const diffBlock = first ? (
+    <div className="mb-3">
+      <SourceView
+        id={first[0]}
+        path={from && a ? from : path}
+        otherPath={path}
+        other={a ? b?.[0] : undefined}
+      />
+      <p className="infoNote mt-2">
+        {historyOnly && a && b
+          ? `Compares two earlier checkpoints (${time(a[1])} → ${time(b[1])}). No snapshot captured after this event.`
+          : a && b
+            ? `Compares surrounding checkpoints (${time(a[1])} → ${time(b[1])}) and may include other edits.`
+            : `Single stored snapshot captured at ${time(first[1])}.`}
+      </p>
+      <div className="bar wrap mt-2" style={{ gap: 8 }}>
+        {[a, b].map(
+          (x, i) =>
+            x && (
+              <Button
+                className="sm"
+                key={x[0]}
+                onClick={() => {
+                  close();
+                  nav(
+                    "/recovery?point=" +
+                      x[0] +
+                      "&path=" +
+                      encodeURIComponent(from && !i ? from : path),
+                  );
+                }}
+              >
+                {historyOnly
+                  ? i
+                    ? "Latest prior snapshot"
+                    : "Earlier prior snapshot"
+                  : i
+                    ? "After snapshot"
+                    : "Before snapshot"}{" "}
+                · {time(x[1])}
+                <ArrowRight style={{ width: 12, height: 12 }} />
+              </Button>
+            ),
+        )}
+      </div>
+    </div>
+  ) : null;
+
   return (
     <>
       {path && (
         <>
           <Status query={files} />
           {first ? (
-            <div className="mb-3">
-              <SourceView
-                id={first[0]}
-                path={from && a ? from : path}
-                otherPath={path}
-                other={a ? b?.[0] : undefined}
-              />
-              <p className="mt-2" style={{ fontSize: 11.5 }}>
-                {historyOnly && a && b
-                  ? `Comparison interval: ${time(a[1])} → ${time(b[1])} (two earlier captures · no snapshot after this event)`
-                  : a && b
-                    ? `Comparison interval: ${time(a[1])} → ${time(b[1])} (stored checkpoints · may include other edits)`
-                    : `Single stored snapshot captured at ${time(first[1])}`}
-              </p>
-              <div className="bar wrap mt-1">
-                {[a, b].map(
-                  (x, i) =>
-                    x && (
-                      <button
-                        className="link"
-                        style={{ height: 24, padding: "0 4px", fontSize: 11.5 }}
-                        key={x[0]}
-                        onClick={() => {
-                          close();
-                          nav(
-                            "/recovery?point=" +
-                              x[0] +
-                              "&path=" +
-                              encodeURIComponent(from && !i ? from : path),
-                          );
-                        }}
-                      >
-                        {historyOnly
-                          ? i
-                            ? "Latest prior"
-                            : "Earlier prior"
-                          : i
-                            ? "After"
-                            : "Before"}{" "}
-                        · {time(x[1])}
-                        <ArrowRight style={{ width: 12, height: 12 }} />
-                      </button>
-                    ),
-                )}
-              </div>
-            </div>
+            collapseDiff ? (
+              <details className="panel mb-3">
+                <summary>Historical checkpoint diff for {path}</summary>
+                <div className="pad">{diffBlock}</div>
+              </details>
+            ) : (
+              diffBlock
+            )
           ) : (
             files.data && (
-              <p className="muted mb-3">
+              <p className="infoNote mb-3">
                 No stored content snapshots available for this path.
               </p>
             )
@@ -938,8 +1407,8 @@ function Related({
           {list.slice(0, 6).map((x) => (
             <button key={x.id} className="row" onClick={() => inspect(x)}>
               <code className="muted">#{x.id}</code>
-              <span className="grow">{eventTitle(x.kind)}</span>
-              <small>{date(x.at_ms)}</small>
+              <span className="grow text-left">{eventTitle(x.kind)}</span>
+              <small className="tabular-nums">{date(x.at_ms)}</small>
             </button>
           ))}
         </div>
