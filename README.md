@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/icon.png" alt="BlackBox Recorder icon" width="100" height="100">
+  <img src="https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/icon.png" alt="BlackBox Recorder icon" width="100" height="100">
 </p>
 
 <h1 align="center">BlackBox Recorder</h1>
@@ -11,6 +11,8 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-ff4500?style=flat-square" alt="MIT License"></a>
+  <a href="https://www.npmjs.com/package/blackboxrecorder-cli"><img src="https://img.shields.io/npm/v/blackboxrecorder-cli?style=flat-square&logo=npm&logoColor=f5f5f5&color=ff4500" alt="npm version"></a>
+  <a href="https://www.npmjs.com/package/blackboxrecorder-cli"><img src="https://img.shields.io/npm/dm/blackboxrecorder-cli?style=flat-square&color=1a1a1a" alt="Monthly npm downloads"></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Core-Rust-1a1a1a?style=flat-square&logo=rust&logoColor=f5f5f5" alt="Rust"></a>
   <a href="#installation"><img src="https://img.shields.io/badge/Windows-10%20%7C%2011-1a1a1a?style=flat-square&logo=windows&logoColor=f5f5f5" alt="Windows 10/11"></a>
   <a href="https://v2.tauri.app/"><img src="https://img.shields.io/badge/Desktop-Tauri%20v2-1a1a1a?style=flat-square&logo=tauri&logoColor=f5f5f5" alt="Tauri v2"></a>
@@ -19,6 +21,7 @@
 </p>
 
 <p align="center">
+  <strong><a href="https://github.com/Perfee123/BlackBoxRecorder/releases/download/v0.1.0-beta/BlackBoxRecorder_0.1.0_x64-setup.exe">Download Windows Desktop (x64 beta)</a></strong> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#features">Features</a> ·
   <a href="#installation">Installation</a> ·
@@ -36,32 +39,32 @@ When a test starts failing after an AI-assisted coding session, find the exact c
 BlackBox Recorder is built primarily in **Rust** (`blackbox-core`, `blackbox-cli`, and the Tauri v2 host) with a local **SQLite** database shared by the **Windows desktop app** and the **`bbr` CLI**. Everything stays on your machine — no cloud account, no telemetry, and Windows DPAPI + AES-256-GCM protection for sensitive captured content.
 
 <p align="center">
-  <img src="docs/images/banner.webp" alt="BlackBox Recorder — The open-source flight recorder for AI-assisted development" width="100%">
+  <img src="https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/banner.webp" alt="BlackBox Recorder — The open-source flight recorder for AI-assisted development" width="100%">
 </p>
 
 ## Screenshots
 
 ### Overview
 
-![BlackBox Recorder Overview](docs/images/overview.png)
+![BlackBox Recorder Overview](https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/overview.png)
 
 ### Flight Recorder
 
-![BlackBox Recorder Flight Recorder](docs/images/flight-recorder.png)
+![BlackBox Recorder Flight Recorder](https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/flight-recorder.png)
 
 ### More Workspaces
 
 |                                 MCP Manager & Gateway Topology                                  |                                       Analytics & Activity                                       |
 | :---------------------------------------------------------------------------------------------: | :----------------------------------------------------------------------------------------------: |
-| [![MCP Manager with registered servers and topology](docs/images/mcp.png)](docs/images/mcp.png) | [![Analytics chart, metrics, and heatmap](docs/images/analytics.png)](docs/images/analytics.png) |
+| [![MCP Manager with registered servers and topology](https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/mcp.png)](https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/mcp.png) | [![Analytics chart, metrics, and heatmap](https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/analytics.png)](https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/analytics.png) |
 
 |                                   Selective Recovery & File Browser                                   |                                         AI Agents Setup                                          |
 | :---------------------------------------------------------------------------------------------------: | :----------------------------------------------------------------------------------------------: |
-| [![Recovery workspace with file tree and viewer](docs/images/recovery.png)](docs/images/recovery.png) | [![AI Agents diagnostics and integration setup](docs/images/agents.png)](docs/images/agents.png) |
+| [![Recovery workspace with file tree and viewer](https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/recovery.png)](https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/recovery.png) | [![AI Agents diagnostics and integration setup](https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/agents.png)](https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/agents.png) |
 
 |                                        Project Memory                                        |                                              Settings                                              |
 | :------------------------------------------------------------------------------------------: | :------------------------------------------------------------------------------------------------: |
-| [![Project Memory lessons and restrictions](docs/images/memory.png)](docs/images/memory.png) | [![Settings category navigation and controls](docs/images/settings.png)](docs/images/settings.png) |
+| [![Project Memory lessons and restrictions](https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/memory.png)](https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/memory.png) | [![Settings category navigation and controls](https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/settings.png)](https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/settings.png) |
 
 ## Features
 
@@ -81,13 +84,40 @@ BlackBox Recorder is built primarily in **Rust** (`blackbox-core`, `blackbox-cli
 
 ## Installation
 
-### Prerequisites (Windows)
+**Beta support** is limited to Windows 10 and 11 on x64. There are no native ARM64, macOS, or Linux builds. Features may change during the beta. Keep independent backups of important files.
+
+### Windows desktop
+
+[Download the x64 installer](https://github.com/Perfee123/BlackBoxRecorder/releases/download/v0.1.0-beta/BlackBoxRecorder_0.1.0_x64-setup.exe) and run it to install the desktop app. See the [beta release](https://github.com/Perfee123/BlackBoxRecorder/releases/tag/v0.1.0-beta) for release notes and the standalone CLI executable.
+
+### Command line via npm
+
+Use x64 Node.js with npm. The package includes the Rust CLI and verifies its SHA-256 before each run. You can use it without the desktop app or a Rust toolchain.
+
+```powershell
+npm install -g blackboxrecorder-cli
+bbr --help
+bbr init
+bbr doctor
+```
+
+`bbr init` creates or migrates the local recording store. `bbr doctor` checks SQLite integrity and Git availability. The `0.1.0-beta` package reports Rust binary version `0.1.0` with `bbr --version`.
+
+To remove the npm CLI, run `npm uninstall --global blackboxrecorder-cli`.
+Uninstalling leaves your recordings in place.
+
+The default Windows store is `%LOCALAPPDATA%\BlackBoxRecorder`. Set `BLACKBOX_DATA_DIR` to use a separate private directory outside your project.
+
+<details>
+<summary>Build from source on Windows</summary>
+
+### Prerequisites
 
 - Windows 10 or 11 (x64)
 - Git, stable Rust (MSVC toolchain), Visual Studio C++ Build Tools, Windows SDK
 - For the desktop app: Node.js 24+, npm, and Microsoft Edge WebView2 Runtime
 
-### Windows Desktop App
+### Desktop build
 
 ```powershell
 npm --prefix desktop ci
@@ -102,7 +132,7 @@ To build a per-user NSIS installer under `target\release\bundle\nsis`:
 npm --prefix desktop run release
 ```
 
-### Standalone CLI (`bbr`)
+### Standalone CLI from source (`bbr`)
 
 ```powershell
 cargo install --locked --path crates/blackbox-cli
@@ -110,7 +140,7 @@ bbr --version
 bbr doctor
 ```
 
-The default Windows store is `%LOCALAPPDATA%\BlackBoxRecorder`. Set `BLACKBOX_DATA_DIR` to use a separate private directory outside your project.
+</details>
 
 ## Quick Start
 
@@ -203,6 +233,7 @@ See [SECURITY.md](SECURITY.md) for details on protection scope, migration, and r
 
 - [Windows Desktop Guide](docs/desktop.md)
 - [CLI & Workflows Guide](docs/guide.md)
+- [GitHub Packages installation and publishing](docs/github-packages.md)
 - [Security & Recovery](SECURITY.md)
 - [Contributing Guide](CONTRIBUTING.md)
 - [Code of Conduct](CODE_OF_CONDUCT.md)
@@ -211,6 +242,14 @@ See [SECURITY.md](SECURITY.md) for details on protection scope, migration, and r
 
 Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and use [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 
+## Contributors
+
+Thanks to [everyone who has contributed to BlackBox Recorder](https://github.com/Perfee123/BlackBoxRecorder/graphs/contributors).
+
+## Star History
+
+[![BlackBox Recorder star history](https://api.star-history.com/svg?repos=Perfee123/BlackBoxRecorder&type=Date)](https://www.star-history.com/#Perfee123/BlackBoxRecorder&Date)
+
 ## License
 
 Licensed under the [MIT License](LICENSE) © 2026 Perfee.
@@ -218,6 +257,6 @@ Licensed under the [MIT License](LICENSE) © 2026 Perfee.
 ---
 
 <p align="center">
-  <img src="docs/images/icon.png" alt="BlackBox Recorder" width="28" height="28"><br>
+  <img src="https://raw.githubusercontent.com/Perfee123/BlackBoxRecorder/main/docs/images/icon.png" alt="BlackBox Recorder" width="28" height="28"><br>
   <sub>Built for transparent, recoverable AI-assisted engineering.</sub>
 </p>

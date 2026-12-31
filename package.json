@@ -1,0 +1,27 @@
+{
+  "name": "blackboxrecorder-cli",
+  "version": "0.1.0-beta",
+  "description": "Local flight recorder for AI-assisted development on Windows x64",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Perfee123/BlackBoxRecorder.git"
+  },
+  "bin": {
+    "bbr": "npm/bbr.cjs"
+  },
+  "os": ["win32"],
+  "cpu": ["x64"],
+  "files": [
+    "npm/bbr.cjs",
+    "target/release/bbr.exe"
+  ],
+  "scripts": {
+    "prepack": "node -e \"require('./npm/bbr.cjs').verifyBinary()\"",
+    "test": "node npm/test.cjs"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "beta"
+  }
+}
